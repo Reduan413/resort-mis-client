@@ -77,12 +77,12 @@ export const claimNights = async (bookingId, roomNumber, checkIn, checkOut) => {
   const nights = listNights(checkIn, checkOut);
 
   try {
-    // ONE statement inserts all the nights. unnest() turns the list of nights into rows.
+    // ONE statement inserts all the nights. json_each() turns the list of nights into rows.
     // If any night is already taken the database refuses the whole statement, so we
     // either get every night or none of them.
     await query(
       `INSERT INTO room_nights (room_number, night, booking_id)
-       SELECT $1::text, night, $2::uuid FROM unnest($3::text[]) AS night`,
+       SELECT $1, value, $2 FROM json_each($3)`,
       [roomNumber, bookingId, nights],
     );
     return true;
@@ -105,7 +105,7 @@ export const releaseNights = async (bookingId, roomNumber) => {
 /** Room numbers that are taken on at least one night between checkIn and checkOut. */
 export const getBusyRooms = async (checkIn, checkOut) => {
   const nights = listNights(checkIn, checkOut);
-  const rows = await query(`SELECT DISTINCT room_number FROM room_nights WHERE night = ANY($1::text[])`, [nights]);
+  const rows = await query(`SELECT DISTINCT room_number FROM room_nights WHERE night IN (SELECT value FROM json_each($1))`, [nights]);
   return new Set(rows.map((row) => row.room_number));
 };
 
@@ -266,7 +266,7 @@ const saveWithUniqueCode = async (bookingData) => {
            (id, code, room_type_slug, room_number, check_in, check_out, guests,
             guest_name, guest_phone, guest_email, guest_requests,
             total, paid, pay_method, payments, status, payment_status, source)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          RETURNING *`,
         [
           b.id,
@@ -283,7 +283,7 @@ const saveWithUniqueCode = async (bookingData) => {
           b.total,
           b.paid,
           b.payMethod,
-          JSON.stringify(b.payments),
+          b.payments,
           b.status,
           b.paymentStatus,
           b.source,

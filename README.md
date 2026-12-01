@@ -1,12 +1,11 @@
 # Nila Coral Resort — website + resort management (MVP)
 
-Next.js 16 (App Router) + Tailwind CSS v4 frontend, REST API backend (Next.js route handlers) on PostgreSQL.
+Next.js 16 (App Router) + Tailwind CSS v4 frontend, REST API backend (Next.js route handlers) on SQLite (Node's built-in `node:sqlite`, no database server and no extra package).
 
 ## Setup
 
 1. Install dependencies: `npm install`
 2. Fill in the `env` block in `next.config.ts` (see `.env.example` for what each value is):
-   - `DATABASE_URL` — PostgreSQL connection string (e.g. a free database from neon.tech). Tables and starter content are created automatically on first start
    - `ADMIN_PASSWORD` — registration code, needed to create an admin account at `/admin/register`
    - `SESSION_SECRET` — random string, 32+ characters
 3. `npm run dev` → website at http://localhost:3000, admin at http://localhost:3000/admin
@@ -32,7 +31,7 @@ src/app/api/           THE ROUTES. Each folder is a URL, each route.js answers i
 src/server/            THE LOGIC behind the routes (same layout as the Express backend)
   controllers/           One file per feature. Gets plain values, does the work, returns the answer
   services/              Logic shared by several controllers (bookings, content, users)
-  config/                env.js (settings from next.config.ts), db.js (PostgreSQL connection), schema.js (the tables)
+  config/                env.js (settings from next.config.ts), db.js (opens the SQLite file), schema.js (the tables)
   utils/                 Small helpers: ApiError, errorResponse, requireAdmin, request, auth, dates, prices
   data/                  Starter content + seed.js (fills an empty database)
 ```
@@ -59,6 +58,10 @@ If anything is wrong, the code does `throw new ApiError(400, "Friendly message")
 Double booking is prevented by a `room_nights` table with a primary key on
 `(room_number, night)`: a booking claims every night of its stay, and a racing request
 for the same room/night fails at the database.
+
+The database is one file, `data/resort.db`, created with its tables and starter content on
+first start (needs Node 22.13 or newer). Back it up by copying that file. It needs a host with
+a permanent disk: on Vercel the file lives in a temp folder and is wiped regularly.
 
 ## API
 

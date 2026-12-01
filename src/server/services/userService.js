@@ -3,6 +3,7 @@
 // (the "Admin users" page): checking the fields and creating an account.
 // ---------------------------------------------------------------------------
 
+import { randomUUID } from "node:crypto";
 import { UNIQUE_VIOLATION, queryOne } from "../config/db.js";
 import { ApiError } from "../utils/ApiError.js";
 import { hashPassword } from "../utils/auth.js";
@@ -46,7 +47,8 @@ export const createUser = async ({ name, email, password }) => {
   if (existing) throw new ApiError(409, EMAIL_TAKEN);
 
   try {
-    return await queryOne(`INSERT INTO users (name, email, password_hash) VALUES ($1, $2, $3) RETURNING *`, [
+    return await queryOne(`INSERT INTO users (id, name, email, password_hash) VALUES ($1, $2, $3, $4) RETURNING *`, [
+      randomUUID(),
       name,
       email,
       await hashPassword(password),

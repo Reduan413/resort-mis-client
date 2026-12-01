@@ -49,9 +49,9 @@ export const updateSettings = async (input) => {
 
   // 3. Save. "ON CONFLICT ... DO UPDATE" = create the row if it doesn't exist yet, otherwise update it
   await query(
-    `INSERT INTO settings (id, site, pricing) VALUES ('site', $1::jsonb, $2::jsonb)
-     ON CONFLICT (id) DO UPDATE SET site = EXCLUDED.site, pricing = EXCLUDED.pricing, updated_at = now()`,
-    [JSON.stringify(site), JSON.stringify(pricing)],
+    `INSERT INTO settings (id, site, pricing) VALUES ('site', $1, $2)
+     ON CONFLICT (id) DO UPDATE SET site = excluded.site, pricing = excluded.pricing, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+    [site, pricing],
   );
   return { site, pricing };
 };

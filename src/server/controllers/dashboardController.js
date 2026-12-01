@@ -40,24 +40,24 @@ export const getDashboard = async () => {
     query(`SELECT * FROM bookings ORDER BY created_at DESC LIMIT 6`),
 
     // This month: total booked and total collected.
-    // (SUM of nothing is NULL, COALESCE turns that into 0. ::int = give back a normal number.)
+    // (SUM of nothing is NULL, COALESCE turns that into 0.)
     query(
-      `SELECT COALESCE(SUM(total), 0)::int AS booked, COALESCE(SUM(paid), 0)::int AS collected
+      `SELECT COALESCE(SUM(total), 0) AS booked, COALESCE(SUM(paid), 0) AS collected
        FROM bookings
-       WHERE check_in LIKE $1 AND status = ANY($2::text[])`,
+       WHERE check_in LIKE $1 AND status IN (SELECT value FROM json_each($2))`,
       [`${thisMonth}-%`, ROOM_HOLDING_STATUSES],
     ),
 
     // Money still owed on open bookings
     query(
-      `SELECT COALESCE(SUM(total - paid), 0)::int AS due
+      `SELECT COALESCE(SUM(total - paid), 0) AS due
        FROM bookings
-       WHERE check_out >= $1 AND status = ANY($2::text[])`,
+       WHERE check_out >= $1 AND status IN (SELECT value FROM json_each($2))`,
       [todayDate, OPEN_STATUSES],
     ),
 
     // How many rooms are booked on each of the next 14 nights → [{ night: "2026-11-25", n: 7 }, ...]
-    query(`SELECT night, COUNT(*)::int AS n FROM room_nights WHERE night >= $1 AND night < $2 GROUP BY night`, [todayDate, in14Days]),
+    query(`SELECT night, COUNT(*) AS n FROM room_nights WHERE night >= $1 AND night < $2 GROUP BY night`, [todayDate, in14Days]),
   ]);
 
   // 3. Occupancy for the next 14 nights (nights with no bookings get 0)
@@ -106,7 +106,7 @@ export const getCalendar = async (options) => {
   // 2. A booking overlaps the range if it starts before the end AND ends after the start
   const docs = await query(
     `SELECT * FROM bookings
-     WHERE check_in < $1 AND check_out > $2 AND status = ANY($3::text[])
+     WHERE check_in < $1 AND check_out > $2 AND status IN (SELECT value FROM json_each($3))
      ORDER BY check_in`,
     [end, start, ROOM_HOLDING_STATUSES],
   );

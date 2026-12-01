@@ -3,6 +3,7 @@
 // A simple example of the 4 CRUD actions: list, create, update, delete.
 // ---------------------------------------------------------------------------
 
+import { randomUUID } from "node:crypto";
 import { query, queryOne } from "../config/db.js";
 import { toExperience } from "../services/contentService.js";
 import { ApiError } from "../utils/ApiError.js";
@@ -34,10 +35,10 @@ export const createExperience = async (body) => {
   // New ones go to the end of the list: sort_order = how many there are now.
   // RETURNING * = give back the row that was just saved.
   const row = await queryOne(
-    `INSERT INTO experiences (title, "text", tag, photo, sort_order)
-     VALUES ($1, $2, $3, $4, (SELECT COUNT(*) FROM experiences))
+    `INSERT INTO experiences (id, title, "text", tag, photo, sort_order)
+     VALUES ($1, $2, $3, $4, $5, (SELECT COUNT(*) FROM experiences))
      RETURNING *`,
-    [data.title, data.text, data.tag, data.photo],
+    [randomUUID(), data.title, data.text, data.tag, data.photo],
   );
   return toExperience(row);
 };

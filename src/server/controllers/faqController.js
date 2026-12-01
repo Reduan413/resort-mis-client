@@ -3,6 +3,7 @@
 // Same 4 CRUD actions as experienceController.js: list, create, update, delete.
 // ---------------------------------------------------------------------------
 
+import { randomUUID } from "node:crypto";
 import { query, queryOne } from "../config/db.js";
 import { toFaq } from "../services/contentService.js";
 import { ApiError } from "../utils/ApiError.js";
@@ -27,7 +28,11 @@ export const createFaq = async (body) => {
   const data = cleanFaq(body);
 
   // New ones go to the end of the list: sort_order = how many there are now
-  const row = await queryOne(`INSERT INTO faqs (q, a, sort_order) VALUES ($1, $2, (SELECT COUNT(*) FROM faqs)) RETURNING *`, [data.q, data.a]);
+  const row = await queryOne(`INSERT INTO faqs (id, q, a, sort_order) VALUES ($1, $2, $3, (SELECT COUNT(*) FROM faqs)) RETURNING *`, [
+    randomUUID(),
+    data.q,
+    data.a,
+  ]);
   return toFaq(row);
 };
 

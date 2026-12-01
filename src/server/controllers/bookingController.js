@@ -35,7 +35,7 @@ const findBookingOr404 = async (code) => {
 // All filters are optional.
 export const listBookings = async (filters) => {
   // The SQL "WHERE" is built step by step:
-  //   conditions = ["check_out >= $1", "status = ANY($2)"]   params = ["2026-12-01", [...]]
+  //   conditions = ["check_out >= $1", "status = $2"]   params = ["2026-12-01", "Confirmed"]
   const conditions = [];
   const params = [];
   /** Remember a value and get its placeholder ("$1", "$2", ...) back. */
@@ -49,7 +49,7 @@ export const listBookings = async (filters) => {
   let statusCondition = null; // kept apart, because step 2 may replace it
   if (view === "upcoming") {
     conditions.push(`check_out >= ${param(today())}`);
-    statusCondition = `status = ANY(${param(OPEN_STATUSES)}::text[])`;
+    statusCondition = `status IN (SELECT value FROM json_each(${param(OPEN_STATUSES)}))`; // status is one of the list
   }
   if (view === "in-house") {
     statusCondition = `status = 'Checked-in'`;
@@ -64,11 +64,12 @@ export const listBookings = async (filters) => {
   }
   if (statusCondition) conditions.push(statusCondition);
 
-  // 3. Search text (in code, name, phone, email, room number). ILIKE = ignore upper/lower case
+  // 3. Search text (in code, name, phone, email, room number). LIKE ignores upper/lower case
   const search = str(filters.q, 60);
   if (search) {
     const p = param(`%${escapeLike(search)}%`);
-    conditions.push(`(code ILIKE ${p} OR guest_name ILIKE ${p} OR guest_phone ILIKE ${p} OR guest_email ILIKE ${p} OR room_number ILIKE ${p})`);
+    const like = `LIKE ${p} ESCAPE '\\'`;
+    conditions.push(`(code ${like} OR guest_name ${like} OR guest_phone ${like} OR guest_email ${like} OR room_number ${like})`);
   }
 
   // 4. Date range: stays that overlap from → to
@@ -177,10 +178,10 @@ export const updateBooking = async (code, changes) => {
   // ---- 5. Save everything ----
   const saved = await queryOne(
     `UPDATE bookings
-     SET status = $2, room_number = $3, payments = $4::jsonb, paid = $5, payment_status = $6, notes = $7
+     SET status = $2, room_number = $3, payments = $4, paid = $5, payment_status = $6, notes = $7
      WHERE id = $1
      RETURNING *`,
-    [doc.id, doc.status, doc.room_number, JSON.stringify(doc.payments), doc.paid, doc.payment_status, doc.notes],
+    [doc.id, doc.status, doc.room_number, doc.payments, doc.paid, doc.payment_status, doc.notes],
   );
   return toBooking(saved);
 };

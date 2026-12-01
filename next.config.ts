@@ -3,12 +3,11 @@ import type { NextConfig } from "next";
 // The API (/api/*) is part of this app: see src/app/api/ (the routes) and src/server/ (the logic).
 // No separate backend server is needed.
 const nextConfig: NextConfig = {
-  // Database + admin settings (read in src/server/config/env.js).
+  // Admin settings (read in src/server/config/env.js).
+  // The database needs no setting: it is the SQLite file data/resort.db, created automatically.
   // SECRETS: never share this file or push it to a public repository,
   // and only read these in server code, never in a "use client" file.
   env: {
-    // PostgreSQL connection string, e.g. from neon.tech: "postgresql://user:password@host/dbname?sslmode=require"
-    DATABASE_URL: "PASTE-YOUR-POSTGRESQL-CONNECTION-STRING-HERE",
     ADMIN_PASSWORD: "Snkl4bfKrRFi",
     SESSION_SECRET: "k/CeH7mTd2J/oUSKKhd+lfHk/1EWZtv+8l+GxvVKfKy7qhHsaxwiPrvA25gCXCIz",
   },

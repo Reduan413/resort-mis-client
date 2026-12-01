@@ -50,11 +50,15 @@ const makeSlug = (text) => {
 
 /** A room number (e.g. "101") can only belong to ONE room type. */
 const checkRoomNumbersAreFree = async (roomNumbers, exceptSlug = null) => {
-  // "&&" = the two lists share at least one value
+  // json_each() turns a saved list into rows, so the EXISTS part means:
+  // "this room type has at least one room number that is also in our list $2"
   const otherType = await queryOne(
     `SELECT name, room_numbers FROM room_types
-     WHERE ($1::text IS NULL OR slug <> $1) -- ignore the room type we are editing
-       AND room_numbers && $2::text[]
+     WHERE ($1 IS NULL OR slug <> $1) -- ignore the room type we are editing
+       AND EXISTS (
+         SELECT 1 FROM json_each(room_types.room_numbers) AS theirs
+         WHERE theirs.value IN (SELECT value FROM json_each($2))
+       )
      LIMIT 1`,
     [exceptSlug, roomNumbers],
   );
@@ -72,8 +76,8 @@ const checkRoomNumbersAreFree = async (roomNumbers, exceptSlug = null) => {
 const checkNoUpcomingBookings = async ({ roomNumbers = null, roomTypeSlug = null }, what) => {
   const booking = await queryOne(
     `SELECT code FROM bookings
-     WHERE ($1::text[] IS NULL OR room_number = ANY($1::text[]))
-       AND ($2::text IS NULL OR room_type_slug = $2)
+     WHERE ($1 IS NULL OR room_number IN (SELECT value FROM json_each($1)))
+       AND ($2 IS NULL OR room_type_slug = $2)
        AND check_out >= $3 -- stay not finished yet
        AND status IN ('Pending', 'Confirmed', 'Checked-in')
      LIMIT 1`,
@@ -108,7 +112,7 @@ export const createRoom = async (body) => {
   const row = await queryOne(
     `INSERT INTO room_types
        (slug, name, tagline, description, base_price, capacity, size, "view", amenities, room_numbers, photo, photo2, sort_order)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10::text[], $11, $12, (SELECT COUNT(*) FROM room_types))
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, (SELECT COUNT(*) FROM room_types))
      RETURNING *`,
     [slug, data.name, data.tagline, data.description, data.basePrice, data.capacity, data.size, data.view, data.amenities, data.roomNumbers, data.photo, data.photo2],
   );
@@ -135,7 +139,7 @@ export const updateRoom = async (slug, body) => {
   const updated = await queryOne(
     `UPDATE room_types
      SET name = $2, tagline = $3, description = $4, base_price = $5, capacity = $6, size = $7, "view" = $8,
-         amenities = $9::text[], room_numbers = $10::text[], photo = $11, photo2 = $12
+         amenities = $9, room_numbers = $10, photo = $11, photo2 = $12
      WHERE slug = $1
      RETURNING *`,
     [slug, data.name, data.tagline, data.description, data.basePrice, data.capacity, data.size, data.view, data.amenities, data.roomNumbers, data.photo, data.photo2],
@@ -148,7 +152,7 @@ export const updateRoom = async (slug, body) => {
 export const deleteRoom = async (slug) => {
   await checkNoUpcomingBookings({ roomTypeSlug: slug }, "This room type");
 
-  const { count } = await queryOne(`SELECT COUNT(*)::int AS count FROM room_types`);
+  const { count } = await queryOne(`SELECT COUNT(*) AS count FROM room_types`);
   if (count <= 1) throw new ApiError(400, "Keep at least one room type.");
 
   const deleted = await query(`DELETE FROM room_types WHERE slug = $1 RETURNING slug`, [slug]);

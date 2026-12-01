@@ -2,19 +2,20 @@
 // If the database already has content, nothing happens.
 //
 // `run(sql, params)` is given by config/db.js: it runs the statement on the
-// connection that is doing the start-up work.
+// database that is being opened.
 
+import { randomUUID } from "node:crypto";
 import { DEFAULT_CONTENT } from "./defaultContent.js";
 
-export const seedDatabase = async (run) => {
+export const seedDatabase = (run) => {
   // 1. Website texts + pricing rules.
   //    "ON CONFLICT DO NOTHING" = if the settings row is already there, insert nothing
   //    and return no row. That is how we know the database was already filled.
-  const inserted = await run(
-    `INSERT INTO settings (id, site, pricing) VALUES ('site', $1::jsonb, $2::jsonb)
+  const inserted = run(
+    `INSERT INTO settings (id, site, pricing) VALUES ('site', $1, $2)
      ON CONFLICT (id) DO NOTHING
      RETURNING id`,
-    [JSON.stringify(DEFAULT_CONTENT.site), JSON.stringify(DEFAULT_CONTENT.pricing)],
+    [DEFAULT_CONTENT.site, DEFAULT_CONTENT.pricing],
   );
   if (inserted.length === 0) return;
 
@@ -22,10 +23,10 @@ export const seedDatabase = async (run) => {
 
   // 2. Room types (the starter data calls the slug "id")
   for (const [index, room] of DEFAULT_CONTENT.rooms.entries()) {
-    await run(
+    run(
       `INSERT INTO room_types
          (slug, name, tagline, description, base_price, capacity, size, "view", amenities, room_numbers, photo, photo2, sort_order)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10::text[], $11, $12, $13)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [
         room.id,
         room.name,
@@ -46,7 +47,8 @@ export const seedDatabase = async (run) => {
 
   // 3. Experiences and FAQs
   for (const [index, x] of DEFAULT_CONTENT.experiences.entries()) {
-    await run(`INSERT INTO experiences (title, "text", tag, photo, sort_order) VALUES ($1, $2, $3, $4, $5)`, [
+    run(`INSERT INTO experiences (id, title, "text", tag, photo, sort_order) VALUES ($1, $2, $3, $4, $5, $6)`, [
+      randomUUID(),
       x.title,
       x.text ?? "",
       x.tag ?? "",
@@ -55,6 +57,6 @@ export const seedDatabase = async (run) => {
     ]);
   }
   for (const [index, f] of DEFAULT_CONTENT.faqs.entries()) {
-    await run(`INSERT INTO faqs (q, a, sort_order) VALUES ($1, $2, $3)`, [f.q, f.a, index]);
+    run(`INSERT INTO faqs (id, q, a, sort_order) VALUES ($1, $2, $3, $4)`, [randomUUID(), f.q, f.a, index]);
   }
 };
