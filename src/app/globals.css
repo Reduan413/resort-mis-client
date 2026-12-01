@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+/* ---------------------------------------------------------------------------
+   Design tokens
+   Colors taken from Saint Martin's Island itself:
+     sea     – the deep blue of the Bay of Bengal (header button, dark sections, footer)
+     lagoon  – the turquoise water over the coral flats (highlights, icons)
+     coral   – the island's living coral and its sunsets (main buttons, labels)
+     sand    – the pale beaches (page background and soft panels)
+   Fonts: a classic serif (Cormorant Garamond) for headings, a clean sans (Jost) for text.
+   --------------------------------------------------------------------------- */
+@theme {
+  /* Deep sea blue */
+  --color-sea: #0b4a5c;
+  --color-sea-dark: #06303d;
+  --color-sea-light: #2a6f80;
+
+  /* Turquoise lagoon */
+  --color-lagoon: #1aa3a6;
+  --color-lagoon-light: #8edbd6;
+
+  /* Coral */
+  --color-coral: #e0603f;
+  --color-coral-dark: #c04a2c; /* also used for small coral text: easier to read on sand */
+  --color-coral-light: #f6a98e;
+
+  /* Sand */
+  --color-cream: #fbf7ef; /* page background */
+  --color-stone: #f2e8d5; /* soft sandy panels */
+  --color-ink: #17323b; /* body text: very dark sea blue instead of black */
+
+  /* Older color names still used by the booking popup and admin panel */
+  --color-navy: var(--color-sea);
+  --color-deep: var(--color-sea-dark);
+  --color-sun: #f4c27a; /* warm sunset yellow */
+  --color-sand: var(--color-stone);
+  --color-shell: var(--color-cream);
+
+  --font-display: var(--font-cormorant), Georgia, serif;
+  --font-sans: var(--font-jost), system-ui, sans-serif;
+
+  --animate-marquee: marquee 45s linear infinite;
+  --animate-kenburns: kenburns 24s ease-out both;
+  --animate-bounce-soft: bounce-soft 2.4s ease-in-out infinite;
+
+  @keyframes kenburns {
+    from { transform: scale(1.1); }
+    to { transform: scale(1); }
+  }
+  @keyframes marquee {
+    to { transform: translateX(-50%); }
+  }
+  @keyframes bounce-soft {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(8px); }
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+}
+
+body {
+  background: var(--color-cream);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+/* Rules inside @layer base / @layer components can still be overridden by Tailwind classes
+   (rules outside a layer would win over every class). */
+@layer base {
+  /* Headings use the serif at a light weight, like a printed brochure */
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    font-weight: 500;
+    letter-spacing: 0.01em;
+  }
+  h1 em, h2 em, h3 em {
+    font-style: italic;
+  }
+}
+
+@layer components {
+/* Small uppercase label above headings ("ROOMS", "TESTIMONIALS", ...) */
+.eyebrow {
+  font-family: var(--font-sans);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--color-coral-dark);
+}
+
+/* Buttons used across the public site */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 2px;
+  padding: 0.85rem 1.75rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  transition: background-color 0.25s, color 0.25s, border-color 0.25s, transform 0.25s;
+}
+.btn-coral { background: var(--color-coral); color: #fff; box-shadow: 0 10px 24px -10px rgb(224 96 63 / 0.7); }
+.btn-coral:hover { background: var(--color-coral-dark); transform: translateY(-1px); }
+.btn-sea { background: var(--color-sea); color: #fff; }
+.btn-sea:hover { background: var(--color-sea-dark); }
+.btn-outline-light { border: 1px solid rgb(255 255 255 / 0.75); color: #fff; }
+.btn-outline-light:hover { background: #fff; color: var(--color-sea); }
+.btn-outline { border: 1px solid rgb(11 74 92 / 0.3); color: var(--color-sea); }
+.btn-outline:hover { border-color: var(--color-sea); background: var(--color-sea); color: #fff; }
+}
+
+/* Scroll reveal (toggled by <RevealObserver />). Content is only hidden once
+   JS has marked <html class="js">, so it never stays invisible if scripts fail. */
+.js .reveal {
+  opacity: 0;
+  transform: translateY(28px);
+  transition: opacity 0.9s ease, transform 0.9s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.js .reveal.is-visible {
+  opacity: 1;
+  transform: none;
+}
+
+/* Above-the-fold entrance: pure CSS, runs without JS */
+.rise {
+  animation: rise 1s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+@keyframes rise {
+  from { opacity: 0; transform: translateY(24px); }
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.6;
+}
+
+details summary::-webkit-details-marker { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .js .reveal { opacity: 1; transform: none; }
+  html { scroll-behavior: auto; }
+}
