@@ -1,5 +1,5 @@
 // Shared types + pure helpers used by the website and admin panel.
-// The real data lives in MongoDB and comes from the Express backend (../backend).
+// The real data lives in PostgreSQL and comes from the API in this app (src/server).
 // NOTE: the price rules below are repeated in backend/src/utils/pricing.js.
 // The website uses them to show prices instantly; the backend uses them to save the real price.
 // If you change a rule, change it in both places.

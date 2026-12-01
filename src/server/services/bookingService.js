@@ -7,15 +7,16 @@
 //   createBooking()    used by the website (guests) AND the admin panel (staff)
 // ---------------------------------------------------------------------------
 
-import { randomInt } from "node:crypto";
-import mongoose from "mongoose";
-import { Booking, PAY_METHODS } from "../models/Booking.js";
-import { RoomNight } from "../models/RoomNight.js";
+import { randomInt, randomUUID } from "node:crypto";
+import { UNIQUE_VIOLATION, query, queryOne } from "../config/db.js";
 import { ApiError } from "../utils/ApiError.js";
 import { listNights, today } from "../utils/dates.js";
 import { quote, validateStay } from "../utils/pricing.js";
 import { int, isoDate, str } from "../utils/validate.js";
 import { loadContent } from "./contentService.js";
+
+export const PAY_METHODS = ["resort", "bkash", "nagad", "card", "cash"];
+export const BOOKING_STATUSES = ["Pending", "Confirmed", "Checked-in", "Checked-out", "Cancelled", "No-show"];
 
 // Statuses where the booking holds its room (the room is NOT free for others)
 export const ROOM_HOLDING_STATUSES = ["Pending", "Confirmed", "Checked-in", "Checked-out"];
@@ -31,29 +32,29 @@ const EMAIL_FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Formatting
 // ===========================================================================
 
-/** Database booking → { id, roomTypeId, checkIn, guest, total, status, ... } */
-export const toBooking = (doc) => {
+/** Database booking row → { id, roomTypeId, checkIn, guest, total, status, ... } */
+export const toBooking = (row) => {
   return {
-    id: doc.code, // the website calls the booking code "id"
-    roomTypeId: doc.roomTypeSlug,
-    roomNumber: doc.roomNumber,
-    checkIn: doc.checkIn,
-    checkOut: doc.checkOut,
-    guests: doc.guests,
+    id: row.code, // the website calls the booking code "id"
+    roomTypeId: row.room_type_slug,
+    roomNumber: row.room_number,
+    checkIn: row.check_in,
+    checkOut: row.check_out,
+    guests: row.guests,
     guest: {
-      name: doc.guest.name,
-      phone: doc.guest.phone,
-      email: doc.guest.email ?? "",
-      requests: doc.guest.requests ?? "",
+      name: row.guest_name,
+      phone: row.guest_phone,
+      email: row.guest_email ?? "",
+      requests: row.guest_requests ?? "",
     },
-    total: doc.total,
-    paid: doc.paid,
-    payMethod: doc.payMethod,
-    status: doc.status,
-    paymentStatus: doc.paymentStatus,
-    source: doc.source,
-    createdAt: new Date(doc.createdAt).toISOString(),
-    notes: doc.notes ?? "",
+    total: row.total,
+    paid: row.paid,
+    payMethod: row.pay_method,
+    status: row.status,
+    paymentStatus: row.payment_status,
+    source: row.source,
+    createdAt: new Date(row.created_at).toISOString(),
+    notes: row.notes ?? "",
   };
 };
 
@@ -65,7 +66,7 @@ export const getPaymentStatus = (paid, total) => {
 };
 
 // ===========================================================================
-// Room nights: the double-booking guard (see models/RoomNight.js)
+// Room nights: the double-booking guard (see the room_nights table in config/schema.js)
 // ===========================================================================
 
 /**
@@ -73,17 +74,21 @@ export const getPaymentStatus = (paid, total) => {
  * Returns true if we got ALL nights, false if any night was already taken.
  */
 export const claimNights = async (bookingId, roomNumber, checkIn, checkOut) => {
-  const rows = listNights(checkIn, checkOut).map((date) => ({ roomNumber, date, booking: bookingId }));
+  const nights = listNights(checkIn, checkOut);
 
   try {
-    await RoomNight.insertMany(rows, { ordered: true });
+    // ONE statement inserts all the nights. unnest() turns the list of nights into rows.
+    // If any night is already taken the database refuses the whole statement, so we
+    // either get every night or none of them.
+    await query(
+      `INSERT INTO room_nights (room_number, night, booking_id)
+       SELECT $1::text, night, $2::uuid FROM unnest($3::text[]) AS night`,
+      [roomNumber, bookingId, nights],
+    );
     return true;
   } catch (error) {
-    // 11000 = duplicate key → some night is already booked by someone else
-    if (error.code !== 11000) throw error;
-
-    // Undo the nights we DID manage to insert before the error
-    await RoomNight.deleteMany({ booking: bookingId, roomNumber });
+    // Unique violation → some night is already booked by someone else
+    if (error.code !== UNIQUE_VIOLATION) throw error;
     return false;
   }
 };
@@ -91,17 +96,17 @@ export const claimNights = async (bookingId, roomNumber, checkIn, checkOut) => {
 /** Free the nights of a booking (all of them, or only for one room). */
 export const releaseNights = async (bookingId, roomNumber) => {
   if (roomNumber) {
-    await RoomNight.deleteMany({ booking: bookingId, roomNumber });
+    await query(`DELETE FROM room_nights WHERE booking_id = $1 AND room_number = $2`, [bookingId, roomNumber]);
   } else {
-    await RoomNight.deleteMany({ booking: bookingId });
+    await query(`DELETE FROM room_nights WHERE booking_id = $1`, [bookingId]);
   }
 };
 
 /** Room numbers that are taken on at least one night between checkIn and checkOut. */
 export const getBusyRooms = async (checkIn, checkOut) => {
   const nights = listNights(checkIn, checkOut);
-  const roomNumbers = await RoomNight.distinct("roomNumber", { date: { $in: nights } });
-  return new Set(roomNumbers);
+  const rows = await query(`SELECT DISTINCT room_number FROM room_nights WHERE night = ANY($1::text[])`, [nights]);
+  return new Set(rows.map((row) => row.room_number));
 };
 
 // ===========================================================================
@@ -172,7 +177,7 @@ export const createBooking = async (input, isStaff) => {
   }
 
   // ---- 7. Find a free room and reserve its nights ----
-  const bookingId = new mongoose.Types.ObjectId(); // made now, so the room nights can point to it
+  const bookingId = randomUUID(); // made now, so the room nights can point to it
 
   // Rooms to try, in order. If staff picked a room, try that one first.
   let roomsToTry = roomType.roomNumbers;
@@ -202,7 +207,7 @@ export const createBooking = async (input, isStaff) => {
   // ---- 8. Save the booking ----
   const payments = [];
   if (paid > 0) {
-    payments.push({ amount: paid, method: payMethod, note: isStaff ? "Taken at desk" : "Online advance (demo)" });
+    payments.push({ amount: paid, method: payMethod, note: isStaff ? "Taken at desk" : "Online advance (demo)", at: new Date().toISOString() });
   }
 
   // Demo: online payment is simulated, so it confirms instantly.
@@ -210,7 +215,7 @@ export const createBooking = async (input, isStaff) => {
   const status = isStaff || payMethod !== "resort" ? "Confirmed" : "Pending";
 
   const bookingData = {
-    _id: bookingId,
+    id: bookingId,
     roomTypeSlug: roomType.id,
     roomNumber,
     checkIn,
@@ -252,12 +257,41 @@ const makeBookingCode = () => {
 const saveWithUniqueCode = async (bookingData) => {
   const MAX_TRIES = 6;
 
+  const b = bookingData;
+
   for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
     try {
-      const doc = await Booking.create({ ...bookingData, code: makeBookingCode() });
-      return toBooking(doc);
+      const row = await queryOne(
+        `INSERT INTO bookings
+           (id, code, room_type_slug, room_number, check_in, check_out, guests,
+            guest_name, guest_phone, guest_email, guest_requests,
+            total, paid, pay_method, payments, status, payment_status, source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18)
+         RETURNING *`,
+        [
+          b.id,
+          makeBookingCode(),
+          b.roomTypeSlug,
+          b.roomNumber,
+          b.checkIn,
+          b.checkOut,
+          b.guests,
+          b.guest.name,
+          b.guest.phone,
+          b.guest.email,
+          b.guest.requests,
+          b.total,
+          b.paid,
+          b.payMethod,
+          JSON.stringify(b.payments),
+          b.status,
+          b.paymentStatus,
+          b.source,
+        ],
+      );
+      return toBooking(row);
     } catch (error) {
-      const isDuplicate = error.code === 11000;
+      const isDuplicate = error.code === UNIQUE_VIOLATION;
       if (isDuplicate && attempt < MAX_TRIES) continue; // try another code
       throw error;
     }

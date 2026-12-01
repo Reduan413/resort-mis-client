@@ -2,59 +2,55 @@
 // Shared content helpers, used by several controllers.
 //
 //   loadContent()  → everything the website shows, in one object
-//   toRoom(), toExperience(), toFaq()  → turn a database document into the
+//   toRoom(), toExperience(), toFaq()  → turn a database row into the
 //                                        shape the website expects
 // ---------------------------------------------------------------------------
 
+import { query, queryOne } from "../config/db.js";
 import { DEFAULT_CONTENT } from "../data/defaultContent.js";
-import { Experience } from "../models/Experience.js";
-import { Faq } from "../models/Faq.js";
-import { RoomType } from "../models/RoomType.js";
-import { Settings } from "../models/Settings.js";
 
 /** Database room type → { id, name, basePrice, roomNumbers, ... } */
-export const toRoom = (doc) => {
+export const toRoom = (row) => {
   return {
-    id: doc.slug, // the website calls the slug "id"
-    name: doc.name,
-    tagline: doc.tagline ?? "",
-    description: doc.description ?? "",
-    basePrice: doc.basePrice,
-    capacity: doc.capacity,
-    size: doc.size ?? "",
-    view: doc.view ?? "",
-    amenities: doc.amenities ?? [],
-    roomNumbers: doc.roomNumbers ?? [],
-    photo: doc.photo ?? "",
-    photo2: doc.photo2 ?? "",
+    id: row.slug, // the website calls the slug "id"
+    name: row.name,
+    tagline: row.tagline ?? "",
+    description: row.description ?? "",
+    basePrice: row.base_price,
+    capacity: row.capacity,
+    size: row.size ?? "",
+    view: row.view ?? "",
+    amenities: row.amenities ?? [],
+    roomNumbers: row.room_numbers ?? [],
+    photo: row.photo ?? "",
+    photo2: row.photo2 ?? "",
   };
 };
 
 /** Database experience → { id, title, text, tag, photo } */
-export const toExperience = (doc) => {
+export const toExperience = (row) => {
   return {
-    id: String(doc._id),
-    title: doc.title,
-    text: doc.text ?? "",
-    tag: doc.tag ?? "",
-    photo: doc.photo ?? "",
+    id: String(row.id),
+    title: row.title,
+    text: row.text ?? "",
+    tag: row.tag ?? "",
+    photo: row.photo ?? "",
   };
 };
 
 /** Database FAQ → { id, q, a } */
-export const toFaq = (doc) => {
-  return { id: String(doc._id), q: doc.q, a: doc.a };
+export const toFaq = (row) => {
+  return { id: String(row.id), q: row.q, a: row.a };
 };
 
 /** Everything the website shows: { site, pricing, rooms, experiences, faqs } */
 export const loadContent = async () => {
   // Run the 4 queries at the same time (faster than one after another)
-  const order = { sortOrder: 1, createdAt: 1 };
   const [settings, rooms, experiences, faqs] = await Promise.all([
-    Settings.findById("site").lean(),
-    RoomType.find().sort(order).lean(),
-    Experience.find().sort(order).lean(),
-    Faq.find().sort(order).lean(),
+    queryOne(`SELECT site, pricing FROM settings WHERE id = 'site'`),
+    query(`SELECT * FROM room_types ORDER BY sort_order, created_at`),
+    query(`SELECT * FROM experiences ORDER BY sort_order, created_at`),
+    query(`SELECT * FROM faqs ORDER BY sort_order, created_at`),
   ]);
 
   return {

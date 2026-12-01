@@ -2,7 +2,7 @@
 // Settings controller (admin): website texts + pricing rules.
 // ---------------------------------------------------------------------------
 
-import { Settings } from "../models/Settings.js";
+import { query } from "../config/db.js";
 import { loadContent } from "../services/contentService.js";
 import { ApiError } from "../utils/ApiError.js";
 import { int, str } from "../utils/validate.js";
@@ -47,7 +47,11 @@ export const updateSettings = async (input) => {
     seasonEndMonth: int(merged.seasonEndMonth, 1, 12),
   };
 
-  // 3. Save (upsert = create the document if it doesn't exist yet)
-  await Settings.updateOne({ _id: "site" }, { site, pricing }, { upsert: true });
+  // 3. Save. "ON CONFLICT ... DO UPDATE" = create the row if it doesn't exist yet, otherwise update it
+  await query(
+    `INSERT INTO settings (id, site, pricing) VALUES ('site', $1::jsonb, $2::jsonb)
+     ON CONFLICT (id) DO UPDATE SET site = EXCLUDED.site, pricing = EXCLUDED.pricing, updated_at = now()`,
+    [JSON.stringify(site), JSON.stringify(pricing)],
+  );
   return { site, pricing };
 };

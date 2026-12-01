@@ -3,8 +3,8 @@
 //
 // How it works:
 // 1. Every staff member has their own account in the "users" collection
-//    (models/User.js): name, email and a HASHED password.
-// 2. To create an account you need the registration code (ADMIN_PASSWORD in .env.local),
+//    (the users table, see config/schema.js): name, email and a HASHED password.
+// 2. To create an account you need the registration code (ADMIN_PASSWORD in next.config.ts),
 //    so strangers can't register themselves as admins.
 // 3. After login we give them a "token" that looks like:
 //      "<user id>.<expiry time>.<signature>"
@@ -66,7 +66,7 @@ export const verifyPassword = async (password, stored) => {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 };
 
-/** Is this the correct registration code (ADMIN_PASSWORD in .env.local)? */
+/** Is this the correct registration code (ADMIN_PASSWORD in next.config.ts)? */
 export const checkRegistrationCode = (input) => {
   // Sign both first, so they always have the same length for safeEqual
   return safeEqual(sign(`code:${input}`), sign(`code:${config.adminPassword}`));

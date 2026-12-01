@@ -1,5 +1,4 @@
-import { connectDB } from "../config/db.js";
-import { User } from "../models/User.js";
+import { queryOne } from "../config/db.js";
 import { ApiError } from "./ApiError.js";
 import { tokenFromRequest, verifyToken } from "./auth.js";
 
@@ -20,8 +19,9 @@ export const requireAdmin = async (request) => {
   if (!userId) throw new ApiError(401, "Not signed in.");
 
   // 2. Does the account still exist? (A deleted user loses access immediately.)
-  await connectDB();
-  const user = await User.findById(userId).lean();
+  //    (An id that doesn't even look like one of ours, e.g. from an old cookie, is refused too.)
+  const looksLikeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId);
+  const user = looksLikeId ? await queryOne(`SELECT * FROM users WHERE id = $1`, [userId]) : null;
   if (!user) throw new ApiError(401, "Not signed in.");
 
   return user;

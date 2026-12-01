@@ -3,7 +3,7 @@
 // A simple example of the 4 CRUD actions: list, create, update, delete.
 // ---------------------------------------------------------------------------
 
-import { Experience } from "../models/Experience.js";
+import { query, queryOne } from "../config/db.js";
 import { toExperience } from "../services/contentService.js";
 import { ApiError } from "../utils/ApiError.js";
 import { str } from "../utils/validate.js";
@@ -23,33 +23,44 @@ const cleanExperience = (input) => {
 
 // GET /api/admin/experiences
 export const listExperiences = async () => {
-  const docs = await Experience.find().sort({ sortOrder: 1, createdAt: 1 }).lean();
-  return docs.map(toExperience);
+  const rows = await query(`SELECT * FROM experiences ORDER BY sort_order, created_at`);
+  return rows.map(toExperience);
 };
 
 // POST /api/admin/experiences   body: { title, text, tag, photo }
 export const createExperience = async (body) => {
   const data = cleanExperience(body);
-  const count = await Experience.countDocuments(); // new ones go to the end of the list
 
-  const doc = await Experience.create({ ...data, sortOrder: count });
-  return toExperience(doc);
+  // New ones go to the end of the list: sort_order = how many there are now.
+  // RETURNING * = give back the row that was just saved.
+  const row = await queryOne(
+    `INSERT INTO experiences (title, "text", tag, photo, sort_order)
+     VALUES ($1, $2, $3, $4, (SELECT COUNT(*) FROM experiences))
+     RETURNING *`,
+    [data.title, data.text, data.tag, data.photo],
+  );
+  return toExperience(row);
 };
 
 // PUT /api/admin/experiences/:id
 export const updateExperience = async (id, body) => {
   const data = cleanExperience(body);
 
-  // `new: true` = give back the document AFTER the update
-  const doc = await Experience.findByIdAndUpdate(id, data, { new: true }).lean();
-  if (!doc) throw new ApiError(404, "Experience not found.");
+  const row = await queryOne(`UPDATE experiences SET title = $2, "text" = $3, tag = $4, photo = $5 WHERE id = $1 RETURNING *`, [
+    id,
+    data.title,
+    data.text,
+    data.tag,
+    data.photo,
+  ]);
+  if (!row) throw new ApiError(404, "Experience not found.");
 
-  return toExperience(doc);
+  return toExperience(row);
 };
 
 // DELETE /api/admin/experiences/:id
 export const deleteExperience = async (id) => {
-  const deleted = await Experience.findByIdAndDelete(id);
+  const deleted = await queryOne(`DELETE FROM experiences WHERE id = $1 RETURNING id`, [id]);
   if (!deleted) throw new ApiError(404, "Experience not found.");
 
   return { ok: true };

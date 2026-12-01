@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 
 export const config = {
-  mongoUri: process.env.MONGODB_URI,
+  databaseUrl: process.env.DATABASE_URL,
   adminPassword: process.env.ADMIN_PASSWORD,
   sessionSecret: process.env.SESSION_SECRET,
   isProduction: process.env.NODE_ENV === "production",
@@ -17,7 +17,9 @@ export const config = {
 export const checkEnv = () => {
   const problems = [];
 
-  if (!config.mongoUri) problems.push("MONGODB_URI is missing (your MongoDB connection string)");
+  if (!/^postgres(ql)?:\/\//.test(config.databaseUrl ?? "")) {
+    problems.push("DATABASE_URL is missing (your PostgreSQL connection string, it starts with postgresql://)");
+  }
   if (!config.adminPassword) problems.push("ADMIN_PASSWORD is missing (the code needed to register an admin account)");
   if (!config.sessionSecret || config.sessionSecret.length < 32) {
     problems.push("SESSION_SECRET is missing or shorter than 32 characters");

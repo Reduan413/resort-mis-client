@@ -2,8 +2,7 @@
 // Dashboard controller (admin): the home screen numbers and the room calendar.
 // ---------------------------------------------------------------------------
 
-import { Booking } from "../models/Booking.js";
-import { RoomNight } from "../models/RoomNight.js";
+import { query } from "../config/db.js";
 import { OPEN_STATUSES, ROOM_HOLDING_STATUSES, toBooking } from "../services/bookingService.js";
 import { loadContent } from "../services/contentService.js";
 import { addDays, today } from "../utils/dates.js";
@@ -26,43 +25,45 @@ export const getDashboard = async () => {
   // 2. Run all queries at the same time (faster than one after another)
   const [arrivals, departures, inHouse, pending, recent, monthTotals, outstandingTotals, nightsPerDate] = await Promise.all([
     // Guests arriving today
-    Booking.find({ checkIn: todayDate, status: { $in: ["Pending", "Confirmed"] } }).lean(),
+    query(`SELECT * FROM bookings WHERE check_in = $1 AND status IN ('Pending', 'Confirmed')`, [todayDate]),
 
     // Guests leaving today
-    Booking.find({ checkOut: todayDate, status: "Checked-in" }).lean(),
+    query(`SELECT * FROM bookings WHERE check_out = $1 AND status = 'Checked-in'`, [todayDate]),
 
     // Guests staying now
-    Booking.find({ status: "Checked-in" }).lean(),
+    query(`SELECT * FROM bookings WHERE status = 'Checked-in'`),
 
     // Bookings waiting for confirmation (next 10)
-    Booking.find({ status: "Pending" }).sort({ checkIn: 1 }).limit(10).lean(),
+    query(`SELECT * FROM bookings WHERE status = 'Pending' ORDER BY check_in LIMIT 10`),
 
     // Latest 6 bookings made
-    Booking.find().sort({ createdAt: -1 }).limit(6).lean(),
+    query(`SELECT * FROM bookings ORDER BY created_at DESC LIMIT 6`),
 
-    // This month: total booked and total collected
-    Booking.aggregate([
-      { $match: { checkIn: { $regex: `^${thisMonth}` }, status: { $in: ROOM_HOLDING_STATUSES } } },
-      { $group: { _id: null, booked: { $sum: "$total" }, collected: { $sum: "$paid" } } },
-    ]),
+    // This month: total booked and total collected.
+    // (SUM of nothing is NULL, COALESCE turns that into 0. ::int = give back a normal number.)
+    query(
+      `SELECT COALESCE(SUM(total), 0)::int AS booked, COALESCE(SUM(paid), 0)::int AS collected
+       FROM bookings
+       WHERE check_in LIKE $1 AND status = ANY($2::text[])`,
+      [`${thisMonth}-%`, ROOM_HOLDING_STATUSES],
+    ),
 
     // Money still owed on open bookings
-    Booking.aggregate([
-      { $match: { checkOut: { $gte: todayDate }, status: { $in: OPEN_STATUSES } } },
-      { $group: { _id: null, due: { $sum: { $subtract: ["$total", "$paid"] } } } },
-    ]),
+    query(
+      `SELECT COALESCE(SUM(total - paid), 0)::int AS due
+       FROM bookings
+       WHERE check_out >= $1 AND status = ANY($2::text[])`,
+      [todayDate, OPEN_STATUSES],
+    ),
 
-    // How many rooms are booked on each of the next 14 nights → [{ _id: "2026-11-25", n: 7 }, ...]
-    RoomNight.aggregate([
-      { $match: { date: { $gte: todayDate, $lt: in14Days } } },
-      { $group: { _id: "$date", n: { $sum: 1 } } },
-    ]),
+    // How many rooms are booked on each of the next 14 nights → [{ night: "2026-11-25", n: 7 }, ...]
+    query(`SELECT night, COUNT(*)::int AS n FROM room_nights WHERE night >= $1 AND night < $2 GROUP BY night`, [todayDate, in14Days]),
   ]);
 
   // 3. Occupancy for the next 14 nights (nights with no bookings get 0)
   const occupiedByDate = new Map();
   for (const row of nightsPerDate) {
-    occupiedByDate.set(row._id, row.n);
+    occupiedByDate.set(row.night, row.n);
   }
 
   const occupancy = [];
@@ -92,24 +93,23 @@ export const getDashboard = async () => {
 
 // GET /api/admin/calendar?start=2026-12-01&days=21
 // All rooms, plus the bookings that overlap the days from `start` to `start + days`.
-export const getCalendar = async (query) => {
+export const getCalendar = async (options) => {
   // 1. Read the query params (with defaults)
-  const start = isoDate(query.start || today(), "start"); // default: today
+  const start = isoDate(options.start || today(), "start"); // default: today
 
-  let days = Number(query.days) || 21; // default: 21 days
+  let days = Number(options.days) || 21; // default: 21 days
   if (days < 1) days = 1;
   if (days > 62) days = 62; // never more than ~2 months
 
   const end = addDays(start, days);
 
   // 2. A booking overlaps the range if it starts before the end AND ends after the start
-  const docs = await Booking.find({
-    checkIn: { $lt: end },
-    checkOut: { $gt: start },
-    status: { $in: ROOM_HOLDING_STATUSES },
-  })
-    .sort({ checkIn: 1 })
-    .lean();
+  const docs = await query(
+    `SELECT * FROM bookings
+     WHERE check_in < $1 AND check_out > $2 AND status = ANY($3::text[])
+     ORDER BY check_in`,
+    [end, start, ROOM_HOLDING_STATUSES],
+  );
 
   // 3. One row per real room: { roomNumber: "101", roomTypeId: "standard", roomType: "Sea Breeze Standard" }
   const content = await loadContent();

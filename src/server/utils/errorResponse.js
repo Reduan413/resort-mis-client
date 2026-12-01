@@ -21,28 +21,25 @@ export const errorResponse = (error) => {
     return Response.json({ error: error.message }, { status: error.status });
   }
 
-  // 2. Common MongoDB / Mongoose errors
-  if (error.name === "ValidationError") {
-    return Response.json({ error: error.message }, { status: 400 }); // a required field is missing / wrong
-  }
-  if (error.name === "CastError") {
+  // 2. Common PostgreSQL errors (error.code is a PostgreSQL error code)
+  if (error.code === "22P02") {
     return Response.json({ error: "Not found." }, { status: 404 }); // an id in the URL has the wrong format
   }
-  if (error.code === 11000) {
+  if (error.code === "23505") {
     return Response.json({ error: "That value already exists." }, { status: 409 }); // unique value already used
+  }
+  if (error.code === "23514" || error.code === "23502") {
+    return Response.json({ error: "A value is missing or not allowed." }, { status: 400 }); // a CHECK / NOT NULL rule refused it
   }
 
   // 3. Anything else is a bug, a wrong setting, or the database is down
   console.error("[api]", error);
 
-  // Check the error's name AND message: Mongoose's "can't reach the database" error is
-  // named MongooseServerSelectionError, but its message doesn't contain that word.
-  const databaseIsDown = /ECONNREFUSED|ServerSelection|MongoNetwork|whitelist/i.test(`${error.name} ${error.message}`);
+  const databaseIsDown = /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|timeout|Connection terminated|password authentication/i.test(
+    `${error.code} ${error.message}`,
+  );
   if (databaseIsDown) {
-    return Response.json(
-      { error: "Can't reach the database. In MongoDB Atlas, check Network Access (allow this server's IP) and MONGODB_URI." },
-      { status: 503 },
-    );
+    return Response.json({ error: "Can't reach the database. Check DATABASE_URL." }, { status: 503 });
   }
   return Response.json({ error: "Server error." }, { status: 500 });
 };

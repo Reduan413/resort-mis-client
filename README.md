@@ -1,12 +1,12 @@
 # Nila Coral Resort — website + resort management (MVP)
 
-Next.js 16 (App Router) + Tailwind CSS v4 frontend, REST API backend (Next.js route handlers) on MongoDB.
+Next.js 16 (App Router) + Tailwind CSS v4 frontend, REST API backend (Next.js route handlers) on PostgreSQL.
 
 ## Setup
 
 1. Install dependencies: `npm install`
-2. Create `.env.local` (see `.env.example`):
-   - `MONGODB_URI` — local MongoDB (`mongodb://127.0.0.1:27017/nila-coral`) or a MongoDB Atlas connection string
+2. Fill in the `env` block in `next.config.ts` (see `.env.example` for what each value is):
+   - `DATABASE_URL` — PostgreSQL connection string (e.g. a free database from neon.tech). Tables and starter content are created automatically on first start
    - `ADMIN_PASSWORD` — registration code, needed to create an admin account at `/admin/register`
    - `SESSION_SECRET` — random string, 32+ characters
 3. `npm run dev` → website at http://localhost:3000, admin at http://localhost:3000/admin
@@ -32,8 +32,7 @@ src/app/api/           THE ROUTES. Each folder is a URL, each route.js answers i
 src/server/            THE LOGIC behind the routes (same layout as the Express backend)
   controllers/           One file per feature. Gets plain values, does the work, returns the answer
   services/              Logic shared by several controllers (bookings, content, users)
-  models/                One file per MongoDB collection (what a document looks like)
-  config/                env.js (settings from .env.local), db.js (MongoDB connection)
+  config/                env.js (settings from next.config.ts), db.js (PostgreSQL connection), schema.js (the tables)
   utils/                 Small helpers: ApiError, errorResponse, requireAdmin, request, auth, dates, prices
   data/                  Starter content + seed.js (fills an empty database)
 ```
@@ -57,9 +56,9 @@ If anything is wrong, the code does `throw new ApiError(400, "Friendly message")
 2. **Controller**: `src/server/controllers/offerController.js` (copy `faqController.js`)
 3. **Routes**: copy the folder `src/app/api/admin/faqs` to `src/app/api/admin/offers` and change the names
 
-Double booking is prevented by a `roomnights` collection with a unique index on
-`(roomNumber, date)`: a booking claims every night of its stay, and a racing request
-for the same room/night fails at the database. Works on a standalone MongoDB.
+Double booking is prevented by a `room_nights` table with a primary key on
+`(room_number, night)`: a booking claims every night of its stay, and a racing request
+for the same room/night fails at the database.
 
 ## API
 
@@ -78,7 +77,7 @@ Errors are `{ "error": "message" }` with a 4xx/5xx status.
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/api/auth/register` | `{ name, email, password, code }` → creates an admin account and signs in. `code` is `ADMIN_PASSWORD` from `.env.local`. |
+| POST | `/api/auth/register` | `{ name, email, password, code }` → creates an admin account and signs in. `code` is `ADMIN_PASSWORD` from `next.config.ts`. |
 | POST | `/api/auth/login` | `{ email, password }` → sets httpOnly cookie and returns `{ token, expiresAt }`. 5 failures → 5 min lockout. |
 | POST | `/api/auth/logout` | clears the cookie |
 | GET | `/api/auth/me` | 200 if signed in, else 401 |

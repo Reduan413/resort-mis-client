@@ -10,7 +10,7 @@ import { errorResponse } from "@/server/utils/errorResponse.js";
 import { readBody, readIp } from "@/server/utils/request.js";
 
 // POST /api/auth/register   body: { name, email, password, code }
-// `code` is the registration code (ADMIN_PASSWORD in .env.local).
+// `code` is the registration code (ADMIN_PASSWORD in next.config.ts).
 // Signs the new user in right away, same answer as login.
 export const POST = async (request) => {
   try {

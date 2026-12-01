@@ -2,9 +2,11 @@
 // Booking controller (admin): list, view, add and change bookings.
 // ---------------------------------------------------------------------------
 
-import { Booking, BOOKING_STATUSES, PAY_METHODS } from "../models/Booking.js";
+import { query, queryOne } from "../config/db.js";
 import {
+  BOOKING_STATUSES,
   OPEN_STATUSES,
+  PAY_METHODS,
   ROOM_HOLDING_STATUSES,
   claimNights,
   createBooking,
@@ -17,69 +19,76 @@ import { ApiError } from "../utils/ApiError.js";
 import { today } from "../utils/dates.js";
 import { isoDate, str } from "../utils/validate.js";
 
-/** Make text safe to use inside a RegExp (so "a.b" searches for a dot, not "any character"). */
-const escapeRegex = (text) => {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Make text safe to use inside LIKE (so "50%" searches for a real "%", not "anything"). */
+const escapeLike = (text) => {
+  return text.replace(/[\\%_]/g, "\\$&");
 };
 
 /** Find a booking by its code (e.g. "NCR-7KQ2M"), or answer 404. */
 const findBookingOr404 = async (code) => {
-  const doc = await Booking.findOne({ code: String(code).toUpperCase() });
+  const doc = await queryOne(`SELECT * FROM bookings WHERE code = $1`, [String(code).toUpperCase()]);
   if (!doc) throw new ApiError(404, "Booking not found.");
   return doc;
 };
 
 // GET /api/admin/bookings?view=upcoming|in-house|past|all&status=&q=&from=&to=&limit=
 // All filters are optional.
-export const listBookings = async (query) => {
-  const filter = {}; // the MongoDB query, built step by step
+export const listBookings = async (filters) => {
+  // The SQL "WHERE" is built step by step:
+  //   conditions = ["check_out >= $1", "status = ANY($2)"]   params = ["2026-12-01", [...]]
+  const conditions = [];
+  const params = [];
+  /** Remember a value and get its placeholder ("$1", "$2", ...) back. */
+  const param = (value) => {
+    params.push(value);
+    return `$${params.length}`;
+  };
 
   // 1. View
-  const view = query.view ?? "all";
+  const view = filters.view ?? "all";
+  let statusCondition = null; // kept apart, because step 2 may replace it
   if (view === "upcoming") {
-    filter.checkOut = { $gte: today() };
-    filter.status = { $in: OPEN_STATUSES };
+    conditions.push(`check_out >= ${param(today())}`);
+    statusCondition = `status = ANY(${param(OPEN_STATUSES)}::text[])`;
   }
   if (view === "in-house") {
-    filter.status = "Checked-in";
+    statusCondition = `status = 'Checked-in'`;
   }
   if (view === "past") {
-    filter.$or = [{ checkOut: { $lt: today() } }, { status: "Checked-out" }];
+    conditions.push(`(check_out < ${param(today())} OR status = 'Checked-out')`);
   }
 
   // 2. Status (only if it's a real status)
-  if (query.status && BOOKING_STATUSES.includes(query.status)) {
-    filter.status = query.status;
+  if (filters.status && BOOKING_STATUSES.includes(filters.status)) {
+    statusCondition = `status = ${param(filters.status)}`;
   }
+  if (statusCondition) conditions.push(statusCondition);
 
-  // 3. Search text (in code, name, phone, email, room number)
-  const search = str(query.q, 60);
+  // 3. Search text (in code, name, phone, email, room number). ILIKE = ignore upper/lower case
+  const search = str(filters.q, 60);
   if (search) {
-    const pattern = new RegExp(escapeRegex(search), "i"); // "i" = ignore upper/lower case
-    filter.$and = [
-      {
-        $or: [{ code: pattern }, { "guest.name": pattern }, { "guest.phone": pattern }, { "guest.email": pattern }, { roomNumber: pattern }],
-      },
-    ];
+    const p = param(`%${escapeLike(search)}%`);
+    conditions.push(`(code ILIKE ${p} OR guest_name ILIKE ${p} OR guest_phone ILIKE ${p} OR guest_email ILIKE ${p} OR room_number ILIKE ${p})`);
   }
 
   // 4. Date range: stays that overlap from → to
-  if (query.from) {
-    filter.checkOut = { ...filter.checkOut, $gt: isoDate(query.from, "from") };
+  if (filters.from) {
+    conditions.push(`check_out > ${param(isoDate(filters.from, "from"))}`);
   }
-  if (query.to) {
-    filter.checkIn = { $lt: isoDate(query.to, "to") };
+  if (filters.to) {
+    conditions.push(`check_in < ${param(isoDate(filters.to, "to"))}`);
   }
 
   // 5. Limit and sort (past: newest first, others: soonest first)
-  let limit = Number(query.limit) || 200;
+  let limit = Math.floor(Number(filters.limit)) || 200;
   if (limit < 1) limit = 1;
   if (limit > 500) limit = 500;
 
-  const sortDirection = view === "past" ? -1 : 1;
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  const direction = view === "past" ? "DESC" : "ASC";
 
-  const docs = await Booking.find(filter).sort({ checkIn: sortDirection }).limit(limit).lean();
-  return docs.map(toBooking);
+  const rows = await query(`SELECT * FROM bookings ${where} ORDER BY check_in ${direction} LIMIT ${param(limit)}`, params);
+  return rows.map(toBooking);
 };
 
 // GET /api/admin/bookings/:code      e.g. /api/admin/bookings/NCR-7KQ2M
@@ -109,14 +118,14 @@ export const updateBooking = async (code, changes) => {
 
     if (heldRoomBefore && !holdsRoomAfter) {
       // e.g. Confirmed → Cancelled: free the room for other guests
-      await releaseNights(doc._id);
+      await releaseNights(doc.id);
     }
 
     if (!heldRoomBefore && holdsRoomAfter) {
       // e.g. Cancelled → Confirmed: take the room back (if it's still free)
-      const gotIt = await claimNights(doc._id, doc.roomNumber, doc.checkIn, doc.checkOut);
+      const gotIt = await claimNights(doc.id, doc.room_number, doc.check_in, doc.check_out);
       if (!gotIt) {
-        throw new ApiError(409, `Room ${doc.roomNumber} has been re-booked for those dates. Move the booking to another room first.`);
+        throw new ApiError(409, `Room ${doc.room_number} has been re-booked for those dates. Move the booking to another room first.`);
       }
     }
 
@@ -124,24 +133,24 @@ export const updateBooking = async (code, changes) => {
   }
 
   // ---- 2. Move to another room of the same type ----
-  if (changes.roomNumber && changes.roomNumber !== doc.roomNumber) {
+  if (changes.roomNumber && changes.roomNumber !== doc.room_number) {
     const newRoom = changes.roomNumber;
 
     const content = await loadContent();
-    const roomType = content.rooms.find((t) => t.id === doc.roomTypeSlug);
+    const roomType = content.rooms.find((t) => t.id === doc.room_type_slug);
     if (!roomType || !roomType.roomNumbers.includes(newRoom)) {
       throw new ApiError(400, `Room ${newRoom} is not a ${roomType?.name ?? "room of this type"}.`);
     }
 
     // If the booking holds a room: reserve the new room first, then free the old one
     if (ROOM_HOLDING_STATUSES.includes(doc.status)) {
-      const gotIt = await claimNights(doc._id, newRoom, doc.checkIn, doc.checkOut);
+      const gotIt = await claimNights(doc.id, newRoom, doc.check_in, doc.check_out);
       if (!gotIt) throw new ApiError(409, `Room ${newRoom} is occupied for those dates.`);
 
-      await releaseNights(doc._id, doc.roomNumber);
+      await releaseNights(doc.id, doc.room_number);
     }
 
-    doc.roomNumber = newRoom;
+    doc.room_number = newRoom;
   }
 
   // ---- 3. Record a payment ----
@@ -155,9 +164,9 @@ export const updateBooking = async (code, changes) => {
     const applied = Math.min(amount, stillOwed);
     if (applied <= 0) throw new ApiError(400, "This booking is already fully paid.");
 
-    doc.payments.push({ amount: applied, method: changes.payment.method, note: "Recorded by staff", at: new Date() });
+    doc.payments.push({ amount: applied, method: changes.payment.method, note: "Recorded by staff", at: new Date().toISOString() });
     doc.paid += applied;
-    doc.paymentStatus = getPaymentStatus(doc.paid, doc.total);
+    doc.payment_status = getPaymentStatus(doc.paid, doc.total);
   }
 
   // ---- 4. Staff notes ----
@@ -166,6 +175,12 @@ export const updateBooking = async (code, changes) => {
   }
 
   // ---- 5. Save everything ----
-  await doc.save();
-  return toBooking(doc);
+  const saved = await queryOne(
+    `UPDATE bookings
+     SET status = $2, room_number = $3, payments = $4::jsonb, paid = $5, payment_status = $6, notes = $7
+     WHERE id = $1
+     RETURNING *`,
+    [doc.id, doc.status, doc.room_number, JSON.stringify(doc.payments), doc.paid, doc.payment_status, doc.notes],
+  );
+  return toBooking(saved);
 };

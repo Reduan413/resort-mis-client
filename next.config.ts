@@ -7,7 +7,8 @@ const nextConfig: NextConfig = {
   // SECRETS: never share this file or push it to a public repository,
   // and only read these in server code, never in a "use client" file.
   env: {
-    MONGODB_URI: "mongodb+srv://reduanalidev413_db_user:zbYVl1a9LKIF3eL2@cluster0.iqvooxw.mongodb.net/resort-mis",
+    // PostgreSQL connection string, e.g. from neon.tech: "postgresql://user:password@host/dbname?sslmode=require"
+    DATABASE_URL: "PASTE-YOUR-POSTGRESQL-CONNECTION-STRING-HERE",
     ADMIN_PASSWORD: "Snkl4bfKrRFi",
     SESSION_SECRET: "k/CeH7mTd2J/oUSKKhd+lfHk/1EWZtv+8l+GxvVKfKy7qhHsaxwiPrvA25gCXCIz",
   },

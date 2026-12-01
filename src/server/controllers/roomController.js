@@ -3,8 +3,7 @@
 // Each room type has a list of real room numbers, e.g. ["201", "202"].
 // ---------------------------------------------------------------------------
 
-import { Booking } from "../models/Booking.js";
-import { RoomType } from "../models/RoomType.js";
+import { query, queryOne } from "../config/db.js";
 import { loadContent, toRoom } from "../services/contentService.js";
 import { ApiError } from "../utils/ApiError.js";
 import { today } from "../utils/dates.js";
@@ -50,25 +49,36 @@ const makeSlug = (text) => {
 };
 
 /** A room number (e.g. "101") can only belong to ONE room type. */
-const checkRoomNumbersAreFree = async (roomNumbers, exceptSlug) => {
-  const otherType = await RoomType.findOne({
-    slug: { $ne: exceptSlug }, // ignore the room type we are editing
-    roomNumbers: { $in: roomNumbers },
-  }).lean();
+const checkRoomNumbersAreFree = async (roomNumbers, exceptSlug = null) => {
+  // "&&" = the two lists share at least one value
+  const otherType = await queryOne(
+    `SELECT name, room_numbers FROM room_types
+     WHERE ($1::text IS NULL OR slug <> $1) -- ignore the room type we are editing
+       AND room_numbers && $2::text[]
+     LIMIT 1`,
+    [exceptSlug, roomNumbers],
+  );
 
   if (otherType) {
-    const usedNumber = roomNumbers.find((n) => otherType.roomNumbers.includes(n));
+    const usedNumber = roomNumbers.find((n) => otherType.room_numbers.includes(n));
     throw new ApiError(409, `Room ${usedNumber} already belongs to ${otherType.name}.`);
   }
 };
 
-/** Refuse to remove rooms that have current or upcoming guests. */
-const checkNoUpcomingBookings = async (filter, what) => {
-  const booking = await Booking.findOne({
-    ...filter,
-    checkOut: { $gte: today() }, // stay not finished yet
-    status: { $in: ["Pending", "Confirmed", "Checked-in"] },
-  }).lean();
+/**
+ * Refuse to remove rooms that have current or upcoming guests.
+ * Give EITHER { roomNumbers: ["101", ...] } OR { roomTypeSlug: "deluxe" }.
+ */
+const checkNoUpcomingBookings = async ({ roomNumbers = null, roomTypeSlug = null }, what) => {
+  const booking = await queryOne(
+    `SELECT code FROM bookings
+     WHERE ($1::text[] IS NULL OR room_number = ANY($1::text[]))
+       AND ($2::text IS NULL OR room_type_slug = $2)
+       AND check_out >= $3 -- stay not finished yet
+       AND status IN ('Pending', 'Confirmed', 'Checked-in')
+     LIMIT 1`,
+    [roomNumbers, roomTypeSlug, today()],
+  );
 
   if (booking) {
     throw new ApiError(409, `${what} has an upcoming booking (${booking.code}). Move or cancel it first.`);
@@ -94,29 +104,42 @@ export const createRoom = async (body) => {
   const data = cleanRoom(body);
   await checkRoomNumbersAreFree(data.roomNumbers);
 
-  const count = await RoomType.countDocuments(); // new room types go to the end of the list
-  const doc = await RoomType.create({ ...data, slug, sortOrder: count });
+  // New room types go to the end of the list: sort_order = how many there are now
+  const row = await queryOne(
+    `INSERT INTO room_types
+       (slug, name, tagline, description, base_price, capacity, size, "view", amenities, room_numbers, photo, photo2, sort_order)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[], $10::text[], $11, $12, (SELECT COUNT(*) FROM room_types))
+     RETURNING *`,
+    [slug, data.name, data.tagline, data.description, data.basePrice, data.capacity, data.size, data.view, data.amenities, data.roomNumbers, data.photo, data.photo2],
+  );
 
-  return toRoom(doc);
+  return toRoom(row);
 };
 
 // PUT /api/admin/rooms/:slug
 // Update a room type. Fields that are not sent keep their current value.
 export const updateRoom = async (slug, body) => {
-  const existing = await RoomType.findOne({ slug }).lean();
+  const existing = await queryOne(`SELECT * FROM room_types WHERE slug = $1`, [slug]);
   if (!existing) throw new ApiError(404, "Room type not found.");
 
   const data = cleanRoom({ ...toRoom(existing), ...body });
   await checkRoomNumbersAreFree(data.roomNumbers, slug);
 
   // If some room numbers were removed, make sure nobody is booked in them
-  const removedNumbers = existing.roomNumbers.filter((n) => !data.roomNumbers.includes(n));
+  const removedNumbers = existing.room_numbers.filter((n) => !data.roomNumbers.includes(n));
   if (removedNumbers.length > 0) {
-    await checkNoUpcomingBookings({ roomNumber: { $in: removedNumbers } }, `Room ${removedNumbers.join(", ")}`);
+    await checkNoUpcomingBookings({ roomNumbers: removedNumbers }, `Room ${removedNumbers.join(", ")}`);
   }
 
-  // `new: true` = give back the document AFTER the update
-  const updated = await RoomType.findOneAndUpdate({ slug }, data, { new: true }).lean();
+  // RETURNING * = give back the row AFTER the update
+  const updated = await queryOne(
+    `UPDATE room_types
+     SET name = $2, tagline = $3, description = $4, base_price = $5, capacity = $6, size = $7, "view" = $8,
+         amenities = $9::text[], room_numbers = $10::text[], photo = $11, photo2 = $12
+     WHERE slug = $1
+     RETURNING *`,
+    [slug, data.name, data.tagline, data.description, data.basePrice, data.capacity, data.size, data.view, data.amenities, data.roomNumbers, data.photo, data.photo2],
+  );
   return toRoom(updated);
 };
 
@@ -125,11 +148,11 @@ export const updateRoom = async (slug, body) => {
 export const deleteRoom = async (slug) => {
   await checkNoUpcomingBookings({ roomTypeSlug: slug }, "This room type");
 
-  const count = await RoomType.countDocuments();
+  const { count } = await queryOne(`SELECT COUNT(*)::int AS count FROM room_types`);
   if (count <= 1) throw new ApiError(400, "Keep at least one room type.");
 
-  const result = await RoomType.deleteOne({ slug });
-  if (result.deletedCount === 0) throw new ApiError(404, "Room type not found.");
+  const deleted = await query(`DELETE FROM room_types WHERE slug = $1 RETURNING slug`, [slug]);
+  if (deleted.length === 0) throw new ApiError(404, "Room type not found.");
 
   return { ok: true };
 };
