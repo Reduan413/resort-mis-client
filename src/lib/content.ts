@@ -1,25 +1,27 @@
-// Reads the website content from the Express backend (GET /api/content).
+// Reads the website content straight from the database.
 // Used by the homepage on the server, so visitors get a fully rendered page.
+// (It is the same data that GET /api/content sends.)
 
-import axios from "axios";
+import { connection } from "next/server";
+import { connectDB } from "@/server/config/db.js";
+import { loadContent } from "@/server/services/contentService.js";
 import { DEFAULT_CONTENT } from "./defaults";
 import type { SiteContent } from "./rooms";
 
-// Where the backend runs. Set API_URL in client/.env.local (default: http://localhost:4000).
-export const API_URL = process.env.API_URL || "http://localhost:4000";
-
 /**
- * Get the content fresh from the backend on every request, so admin changes show up right away.
- * If the backend is not running, show the default content instead of an error page.
+ * Get the content fresh on every request, so admin changes show up right away.
+ * If the database can't be reached, show the default content instead of an error page.
  */
 export const getPublicContent = async (): Promise<SiteContent & { offline?: boolean }> => {
+  // Tell Next.js: run this when a visitor asks for the page, not once at build time.
+  await connection();
+
   try {
-    // adapter "fetch": axios goes through Next's own fetch on the server, so the
-    // request stays visible to Next's rendering/caching (cacheComponents is on).
-    const response = await axios.get<SiteContent>(`${API_URL}/api/content`, { adapter: "fetch" });
-    return response.data;
+    await connectDB();
+    const content = await loadContent();
+    return content as SiteContent;
   } catch (error) {
-    console.warn(`[content] backend unavailable at ${API_URL}, showing defaults:`, (error as Error).message);
+    console.warn("[content] database unavailable, showing defaults:", (error as Error).message);
     return { ...DEFAULT_CONTENT, offline: true };
   }
 };

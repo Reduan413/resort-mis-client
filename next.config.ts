@@ -1,16 +1,8 @@
 import type { NextConfig } from "next";
 
-// Where the Express backend runs (see backend/). Set API_URL in .env.local to change it.
-const API_URL = process.env.API_URL || "http://localhost:4000";
-
+// The API (/api/*) is part of this app: see src/app/api/ (the routes) and src/server/ (the logic).
+// No separate backend server is needed.
 const nextConfig: NextConfig = {
-  // Forward every /api/* request to the Express backend.
-  // The browser only ever talks to this website, so the admin login cookie just works
-  // and no CORS setup is needed.
-  async rewrites() {
-    return [{ source: "/api/:path*", destination: `${API_URL}/api/:path*` }];
-  },
-
   cacheComponents: true,
   partialPrefetching: true,
   // Lets the dev server be opened from other devices on the LAN (e.g. a phone).

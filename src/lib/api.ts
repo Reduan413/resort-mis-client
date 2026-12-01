@@ -1,6 +1,6 @@
 "use client";
 
-// Browser client for the REST API (/api/*), built on axios. Same calls work from any other frontend or app.
+// Browser client for the REST API (/api/*), built on axios. The API itself lives in src/app/api/.
 
 import axios from "axios";
 import type { Booking, Pricing, PublicBooking, SiteSettings } from "./rooms";
@@ -41,10 +41,8 @@ export const api = async <T>(path: string, opts: { method?: string; body?: unkno
       window.location.href = "/admin/login";
     }
     // Our backend always answers errors as { error: "message" }.
-    // No message + a 5xx status usually means the backend isn't running (the /api forward failed).
     const message =
-      (data as { error?: string } | undefined)?.error ??
-      (status >= 500 ? "Can't reach the server. Please make sure the backend is running and try again." : `Request failed (${status}).`);
+      (data as { error?: string } | undefined)?.error ?? (status >= 500 ? "Server error. Please try again." : `Request failed (${status}).`);
     throw new ApiRequestError(status, message);
   }
 };

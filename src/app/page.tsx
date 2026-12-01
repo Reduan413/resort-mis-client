@@ -9,9 +9,9 @@ import RevealObserver from "@/components/RevealObserver";
 import { Cta, Experiences, Faq, Footer, Gallery, Intro, Island, Journey, TalkButton } from "@/components/Sections";
 import { getPublicContent } from "@/lib/content";
 
-// Server-rendered for speed & SEO. The content comes from the Express backend (GET /api/content).
-// It is fetched fresh on every request, so admin changes appear straight away.
-// Booking, availability and lookup on this page call /api/* from the browser (forwarded to Express).
+// Server-rendered for speed & SEO. The content is read from the database (see lib/content.ts).
+// It is read fresh on every request, so admin changes appear straight away.
+// Booking, availability and lookup on this page call /api/* from the browser (see src/app/api/).
 const Home = () => {
   return (
     <Suspense fallback={<div className="min-h-screen bg-sea-dark" aria-busy="true" />}>
