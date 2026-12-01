@@ -35,9 +35,14 @@ export const errorResponse = (error) => {
   // 3. Anything else is a bug, a wrong setting, or the database is down
   console.error("[api]", error);
 
-  const databaseIsDown = /ECONNREFUSED|ServerSelection|MongoNetwork/i.test(String(error.message ?? error.name));
+  // Check the error's name AND message: Mongoose's "can't reach the database" error is
+  // named MongooseServerSelectionError, but its message doesn't contain that word.
+  const databaseIsDown = /ECONNREFUSED|ServerSelection|MongoNetwork|whitelist/i.test(`${error.name} ${error.message}`);
   if (databaseIsDown) {
-    return Response.json({ error: "Database unavailable. Check MONGODB_URI." }, { status: 503 });
+    return Response.json(
+      { error: "Can't reach the database. In MongoDB Atlas, check Network Access (allow this server's IP) and MONGODB_URI." },
+      { status: 503 },
+    );
   }
   return Response.json({ error: "Server error." }, { status: 500 });
 };
