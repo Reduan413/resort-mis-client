@@ -3,7 +3,7 @@
 //
 // How it works:
 // 1. Every staff member has their own account in the "users" collection
-//    (the users table, see config/schema.js): name, email and a HASHED password.
+//    (the "users" list in data/db.json): name, email and a HASHED password.
 // 2. To create an account you need the registration code (ADMIN_PASSWORD in next.config.ts),
 //    so strangers can't register themselves as admins.
 // 3. After login we give them a "token" that looks like:

@@ -1,6 +1,6 @@
 # Nila Coral Resort — website + resort management (MVP)
 
-Next.js 16 (App Router) + Tailwind CSS v4 frontend, REST API backend (Next.js route handlers) on SQLite (Node's built-in `node:sqlite`, no database server and no extra package).
+Next.js 16 (App Router) + Tailwind CSS v4 frontend, REST API backend (Next.js route handlers) that keeps its data in one JSON file (`data/db.json`): no database at all.
 
 ## Setup
 
@@ -31,9 +31,9 @@ src/app/api/           THE ROUTES. Each folder is a URL, each route.js answers i
 src/server/            THE LOGIC behind the routes (same layout as the Express backend)
   controllers/           One file per feature. Gets plain values, does the work, returns the answer
   services/              Logic shared by several controllers (bookings, content, users)
-  config/                env.js (settings from next.config.ts), db.js (opens the SQLite file), schema.js (the tables)
+  config/                env.js (settings from next.config.ts), db.js (reads and writes data/db.json)
   utils/                 Small helpers: ApiError, errorResponse, requireAdmin, request, auth, dates, prices
-  data/                  Starter content + seed.js (fills an empty database)
+  data/                  Starter content (copied into a new data/db.json)
 ```
 
 ### How a request flows
@@ -55,13 +55,12 @@ If anything is wrong, the code does `throw new ApiError(400, "Friendly message")
 2. **Controller**: `src/server/controllers/offerController.js` (copy `faqController.js`)
 3. **Routes**: copy the folder `src/app/api/admin/faqs` to `src/app/api/admin/offers` and change the names
 
-Double booking is prevented by a `room_nights` table with a primary key on
-`(room_number, night)`: a booking claims every night of its stay, and a racing request
-for the same room/night fails at the database.
+Double booking is prevented in `services/bookingService.js`: "is the room free?" and "add the
+booking" run in one go with no `await` in between, so two requests can't both get the same room.
 
-The database is one file, `data/resort.db`, created with its tables and starter content on
-first start (needs Node 22.13 or newer). Back it up by copying that file. It needs a host with
-a permanent disk: on Vercel the file lives in a temp folder and is wiped regularly.
+All data is one file, `data/db.json`, created with the starter content on first start. You can
+open it in any editor; back it up by copying it. It needs a host with a permanent disk and ONE
+running server process: on Vercel the file lives in a temp folder and is wiped regularly.
 
 ## API
 

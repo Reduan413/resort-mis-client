@@ -4,7 +4,7 @@ import type { NextConfig } from "next";
 // No separate backend server is needed.
 const nextConfig: NextConfig = {
   // Admin settings (read in src/server/config/env.js).
-  // The database needs no setting: it is the SQLite file data/resort.db, created automatically.
+  // The data needs no setting: it is the JSON file data/db.json, created automatically.
   // SECRETS: never share this file or push it to a public repository,
   // and only read these in server code, never in a "use client" file.
   env: {

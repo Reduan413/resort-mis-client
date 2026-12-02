@@ -8,16 +8,16 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * Where the SQLite database file lives.
- *   - on your computer / a normal server:  <project>/data/resort.db
+ * Where the JSON data file lives.
+ *   - on your computer / a normal server:  <project>/data/db.json
  *   - on Vercel: the project folder is read-only, only the temp folder can be written.
  *     NOTE: that temp folder is wiped regularly, so on Vercel the data does NOT last.
  *   - DATABASE_FILE (optional) overrides both.
  */
 const findDatabaseFile = () => {
   if (process.env.DATABASE_FILE) return process.env.DATABASE_FILE;
-  if (process.env.VERCEL) return path.join(os.tmpdir(), "resort.db");
-  return path.join(process.cwd(), "data", "resort.db");
+  if (process.env.VERCEL) return path.join(os.tmpdir(), "resort-db.json");
+  return path.join(process.cwd(), "data", "db.json");
 };
 
 export const config = {
@@ -28,7 +28,7 @@ export const config = {
 };
 
 /**
- * Called once, before the database is opened.
+ * Called before the data file is read.
  * Stops with a clear message if a required setting is missing, instead of failing later.
  */
 export const checkEnv = () => {

@@ -4,8 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
-import { query, queryOne } from "../config/db.js";
-import { toFaq } from "../services/contentService.js";
+import { connectDB, saveDB } from "../config/db.js";
 import { ApiError } from "../utils/ApiError.js";
 import { str } from "../utils/validate.js";
 
@@ -19,37 +18,45 @@ const cleanFaq = (input) => {
 
 // GET /api/admin/faqs
 export const listFaqs = async () => {
-  const rows = await query(`SELECT * FROM faqs ORDER BY sort_order, created_at`);
-  return rows.map(toFaq);
+  const data = await connectDB();
+  return data.faqs;
 };
 
 // POST /api/admin/faqs   body: { q, a }
 export const createFaq = async (body) => {
-  const data = cleanFaq(body);
+  const fields = cleanFaq(body);
+  const data = await connectDB();
 
-  // New ones go to the end of the list: sort_order = how many there are now
-  const row = await queryOne(`INSERT INTO faqs (id, q, a, sort_order) VALUES ($1, $2, $3, (SELECT COUNT(*) FROM faqs)) RETURNING *`, [
-    randomUUID(),
-    data.q,
-    data.a,
-  ]);
-  return toFaq(row);
+  const faq = { id: randomUUID(), ...fields };
+  data.faqs.push(faq); // new ones go to the end of the list
+  await saveDB();
+
+  return faq;
 };
 
 // PUT /api/admin/faqs/:id
 export const updateFaq = async (id, body) => {
-  const data = cleanFaq(body);
+  const fields = cleanFaq(body);
+  const data = await connectDB();
 
-  const row = await queryOne(`UPDATE faqs SET q = $2, a = $3 WHERE id = $1 RETURNING *`, [id, data.q, data.a]);
-  if (!row) throw new ApiError(404, "FAQ not found.");
+  const faq = data.faqs.find((f) => f.id === id);
+  if (!faq) throw new ApiError(404, "FAQ not found.");
 
-  return toFaq(row);
+  Object.assign(faq, fields); // copy the new values into the saved one
+  await saveDB();
+
+  return faq;
 };
 
 // DELETE /api/admin/faqs/:id
 export const deleteFaq = async (id) => {
-  const deleted = await queryOne(`DELETE FROM faqs WHERE id = $1 RETURNING id`, [id]);
-  if (!deleted) throw new ApiError(404, "FAQ not found.");
+  const data = await connectDB();
+
+  const index = data.faqs.findIndex((f) => f.id === id);
+  if (index === -1) throw new ApiError(404, "FAQ not found.");
+
+  data.faqs.splice(index, 1); // remove 1 item at that position
+  await saveDB();
 
   return { ok: true };
 };

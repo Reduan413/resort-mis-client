@@ -2,18 +2,24 @@
 // Dashboard controller (admin): the home screen numbers and the room calendar.
 // ---------------------------------------------------------------------------
 
-import { query } from "../config/db.js";
+import { connectDB } from "../config/db.js";
 import { OPEN_STATUSES, ROOM_HOLDING_STATUSES, toBooking } from "../services/bookingService.js";
 import { loadContent } from "../services/contentService.js";
 import { addDays, today } from "../utils/dates.js";
 import { isoDate } from "../utils/validate.js";
+
+/** Add up one number of every booking in a list:  sum(list, (b) => b.total) */
+const sum = (list, getNumber) => {
+  let total = 0;
+  for (const item of list) total += getNumber(item);
+  return total;
+};
 
 // GET /api/admin/dashboard
 // Today's arrivals/departures, in-house guests, pending bookings, money, 14-night occupancy.
 export const getDashboard = async () => {
   const todayDate = today(); // "2026-11-25"
   const thisMonth = todayDate.slice(0, 7); // "2026-11"
-  const in14Days = addDays(todayDate, 14);
 
   // 1. Total number of rooms in the resort
   const content = await loadContent();
@@ -22,54 +28,43 @@ export const getDashboard = async () => {
     totalRooms += roomType.roomNumbers.length;
   }
 
-  // 2. Run all queries at the same time (faster than one after another)
-  const [arrivals, departures, inHouse, pending, recent, monthTotals, outstandingTotals, nightsPerDate] = await Promise.all([
-    // Guests arriving today
-    query(`SELECT * FROM bookings WHERE check_in = $1 AND status IN ('Pending', 'Confirmed')`, [todayDate]),
+  const data = await connectDB();
+  const bookings = data.bookings;
 
-    // Guests leaving today
-    query(`SELECT * FROM bookings WHERE check_out = $1 AND status = 'Checked-in'`, [todayDate]),
+  // 2. The lists on the dashboard
+  // Guests arriving today
+  const arrivals = bookings.filter((b) => b.checkIn === todayDate && ["Pending", "Confirmed"].includes(b.status));
 
-    // Guests staying now
-    query(`SELECT * FROM bookings WHERE status = 'Checked-in'`),
+  // Guests leaving today
+  const departures = bookings.filter((b) => b.checkOut === todayDate && b.status === "Checked-in");
 
-    // Bookings waiting for confirmation (next 10)
-    query(`SELECT * FROM bookings WHERE status = 'Pending' ORDER BY check_in LIMIT 10`),
+  // Guests staying now
+  const inHouse = bookings.filter((b) => b.status === "Checked-in");
 
-    // Latest 6 bookings made
-    query(`SELECT * FROM bookings ORDER BY created_at DESC LIMIT 6`),
+  // Bookings waiting for confirmation (next 10)
+  const pending = bookings
+    .filter((b) => b.status === "Pending")
+    .sort((a, b) => a.checkIn.localeCompare(b.checkIn))
+    .slice(0, 10);
 
-    // This month: total booked and total collected.
-    // (SUM of nothing is NULL, COALESCE turns that into 0.)
-    query(
-      `SELECT COALESCE(SUM(total), 0) AS booked, COALESCE(SUM(paid), 0) AS collected
-       FROM bookings
-       WHERE check_in LIKE $1 AND status IN (SELECT value FROM json_each($2))`,
-      [`${thisMonth}-%`, ROOM_HOLDING_STATUSES],
-    ),
+  // Latest 6 bookings made
+  const recent = [...bookings].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 6);
 
-    // Money still owed on open bookings
-    query(
-      `SELECT COALESCE(SUM(total - paid), 0) AS due
-       FROM bookings
-       WHERE check_out >= $1 AND status IN (SELECT value FROM json_each($2))`,
-      [todayDate, OPEN_STATUSES],
-    ),
+  // 3. Money
+  // This month: total booked and total collected
+  const thisMonthBookings = bookings.filter((b) => b.checkIn.startsWith(thisMonth) && ROOM_HOLDING_STATUSES.includes(b.status));
 
-    // How many rooms are booked on each of the next 14 nights → [{ night: "2026-11-25", n: 7 }, ...]
-    query(`SELECT night, COUNT(*) AS n FROM room_nights WHERE night >= $1 AND night < $2 GROUP BY night`, [todayDate, in14Days]),
-  ]);
+  // Money still owed on open bookings
+  const openBookings = bookings.filter((b) => b.checkOut >= todayDate && OPEN_STATUSES.includes(b.status));
 
-  // 3. Occupancy for the next 14 nights (nights with no bookings get 0)
-  const occupiedByDate = new Map();
-  for (const row of nightsPerDate) {
-    occupiedByDate.set(row.night, row.n);
-  }
+  // 4. Occupancy for the next 14 nights: how many rooms are booked on each night
+  const holdingBookings = bookings.filter((b) => ROOM_HOLDING_STATUSES.includes(b.status));
 
   const occupancy = [];
   for (let i = 0; i < 14; i++) {
     const date = addDays(todayDate, i);
-    const occupied = occupiedByDate.get(date) ?? 0;
+    // A booking uses the night of `date` when it has arrived and not left yet
+    const occupied = holdingBookings.filter((b) => b.checkIn <= date && date < b.checkOut).length;
     const pct = totalRooms > 0 ? Math.round((occupied / totalRooms) * 100) : 0;
     occupancy.push({ date, occupied, pct });
   }
@@ -83,9 +78,9 @@ export const getDashboard = async () => {
     pending: pending.map(toBooking),
     recent: recent.map(toBooking),
     money: {
-      bookedThisMonth: monthTotals[0]?.booked ?? 0,
-      collectedThisMonth: monthTotals[0]?.collected ?? 0,
-      outstanding: outstandingTotals[0]?.due ?? 0,
+      bookedThisMonth: sum(thisMonthBookings, (b) => b.total),
+      collectedThisMonth: sum(thisMonthBookings, (b) => b.paid),
+      outstanding: sum(openBookings, (b) => b.total - b.paid),
     },
     occupancy,
   };
@@ -93,25 +88,17 @@ export const getDashboard = async () => {
 
 // GET /api/admin/calendar?start=2026-12-01&days=21
 // All rooms, plus the bookings that overlap the days from `start` to `start + days`.
-export const getCalendar = async (options) => {
+export const getCalendar = async (query) => {
   // 1. Read the query params (with defaults)
-  const start = isoDate(options.start || today(), "start"); // default: today
+  const start = isoDate(query.start || today(), "start"); // default: today
 
-  let days = Number(options.days) || 21; // default: 21 days
+  let days = Number(query.days) || 21; // default: 21 days
   if (days < 1) days = 1;
   if (days > 62) days = 62; // never more than ~2 months
 
   const end = addDays(start, days);
 
-  // 2. A booking overlaps the range if it starts before the end AND ends after the start
-  const docs = await query(
-    `SELECT * FROM bookings
-     WHERE check_in < $1 AND check_out > $2 AND status IN (SELECT value FROM json_each($3))
-     ORDER BY check_in`,
-    [end, start, ROOM_HOLDING_STATUSES],
-  );
-
-  // 3. One row per real room: { roomNumber: "101", roomTypeId: "standard", roomType: "Sea Breeze Standard" }
+  // 2. One row per real room: { roomNumber: "101", roomTypeId: "standard", roomType: "Sea Breeze Standard" }
   const content = await loadContent();
   const rooms = [];
   for (const roomType of content.rooms) {
@@ -120,5 +107,11 @@ export const getCalendar = async (options) => {
     }
   }
 
-  return { start, days, rooms, bookings: docs.map(toBooking) };
+  // 3. A booking overlaps the range if it starts before the end AND ends after the start
+  const data = await connectDB();
+  const bookings = data.bookings
+    .filter((b) => b.checkIn < end && b.checkOut > start && ROOM_HOLDING_STATUSES.includes(b.status))
+    .sort((a, b) => a.checkIn.localeCompare(b.checkIn));
+
+  return { start, days, rooms, bookings: bookings.map(toBooking) };
 };

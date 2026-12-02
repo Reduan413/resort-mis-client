@@ -13,7 +13,7 @@
 // it back as { error: "message" }.
 // ---------------------------------------------------------------------------
 
-import { queryOne } from "../config/db.js";
+import { connectDB } from "../config/db.js";
 import { createBooking, getBusyRooms, toBooking } from "../services/bookingService.js";
 import { loadContent } from "../services/contentService.js";
 import { ApiError } from "../utils/ApiError.js";
@@ -38,7 +38,8 @@ export const getAvailability = async (query) => {
 
   // 2. Which rooms are already booked on any of those nights?
   const content = await loadContent();
-  const busyRooms = await getBusyRooms(checkIn, checkOut);
+  const data = await connectDB();
+  const busyRooms = getBusyRooms(data, checkIn, checkOut);
 
   // 3. Count the free rooms of each type
   const result = {};
@@ -79,9 +80,10 @@ export const lookupBooking = async (body) => {
   // Compare only the last 10 digits, so "+8801712345678" matches "01712345678"
   const last10Digits = (text) => text.replace(/\D/g, "").slice(-10);
 
-  const doc = await queryOne(`SELECT * FROM bookings WHERE code = $1`, [code]);
+  const data = await connectDB();
+  const doc = data.bookings.find((b) => b.id === code);
 
-  if (!doc || last10Digits(doc.guest_phone) !== last10Digits(phone)) {
+  if (!doc || last10Digits(doc.guest.phone) !== last10Digits(phone)) {
     // Same message in both cases, so nobody can guess which booking codes exist
     throw new ApiError(404, "No booking found with that ID and mobile number.");
   }

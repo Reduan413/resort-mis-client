@@ -2,7 +2,7 @@
 // Settings controller (admin): website texts + pricing rules.
 // ---------------------------------------------------------------------------
 
-import { query } from "../config/db.js";
+import { connectDB, saveDB } from "../config/db.js";
 import { loadContent } from "../services/contentService.js";
 import { ApiError } from "../utils/ApiError.js";
 import { int, str } from "../utils/validate.js";
@@ -47,11 +47,10 @@ export const updateSettings = async (input) => {
     seasonEndMonth: int(merged.seasonEndMonth, 1, 12),
   };
 
-  // 3. Save. "ON CONFLICT ... DO UPDATE" = create the row if it doesn't exist yet, otherwise update it
-  await query(
-    `INSERT INTO settings (id, site, pricing) VALUES ('site', $1, $2)
-     ON CONFLICT (id) DO UPDATE SET site = excluded.site, pricing = excluded.pricing, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-    [site, pricing],
-  );
+  // 3. Save
+  const data = await connectDB();
+  data.settings = { site, pricing };
+  await saveDB();
+
   return { site, pricing };
 };

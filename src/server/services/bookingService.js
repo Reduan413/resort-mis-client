@@ -1,16 +1,16 @@
 // ---------------------------------------------------------------------------
 // Shared booking helpers, used by several controllers:
 //
-//   toBooking()        database booking → the shape the website expects
+//   toBooking()        saved booking → the shape the website expects
 //   getPaymentStatus() "Unpaid" / "Partial" / "Paid"
-//   claimNights(), releaseNights(), getBusyRooms()   the double-booking guard
+//   getBusyRooms()     the double-booking guard
 //   createBooking()    used by the website (guests) AND the admin panel (staff)
 // ---------------------------------------------------------------------------
 
-import { randomInt, randomUUID } from "node:crypto";
-import { UNIQUE_VIOLATION, query, queryOne } from "../config/db.js";
+import { randomInt } from "node:crypto";
+import { connectDB, saveDB } from "../config/db.js";
 import { ApiError } from "../utils/ApiError.js";
-import { listNights, today } from "../utils/dates.js";
+import { today } from "../utils/dates.js";
 import { quote, validateStay } from "../utils/pricing.js";
 import { int, isoDate, str } from "../utils/validate.js";
 import { loadContent } from "./contentService.js";
@@ -32,29 +32,29 @@ const EMAIL_FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Formatting
 // ===========================================================================
 
-/** Database booking row → { id, roomTypeId, checkIn, guest, total, status, ... } */
-export const toBooking = (row) => {
+/** Saved booking → what we send to the browser (everything except the list of payments). */
+export const toBooking = (booking) => {
   return {
-    id: row.code, // the website calls the booking code "id"
-    roomTypeId: row.room_type_slug,
-    roomNumber: row.room_number,
-    checkIn: row.check_in,
-    checkOut: row.check_out,
-    guests: row.guests,
+    id: booking.id, // the booking code, e.g. "NCR-7KQ2M"
+    roomTypeId: booking.roomTypeId,
+    roomNumber: booking.roomNumber,
+    checkIn: booking.checkIn,
+    checkOut: booking.checkOut,
+    guests: booking.guests,
     guest: {
-      name: row.guest_name,
-      phone: row.guest_phone,
-      email: row.guest_email ?? "",
-      requests: row.guest_requests ?? "",
+      name: booking.guest.name,
+      phone: booking.guest.phone,
+      email: booking.guest.email ?? "",
+      requests: booking.guest.requests ?? "",
     },
-    total: row.total,
-    paid: row.paid,
-    payMethod: row.pay_method,
-    status: row.status,
-    paymentStatus: row.payment_status,
-    source: row.source,
-    createdAt: new Date(row.created_at).toISOString(),
-    notes: row.notes ?? "",
+    total: booking.total,
+    paid: booking.paid,
+    payMethod: booking.payMethod,
+    status: booking.status,
+    paymentStatus: booking.paymentStatus,
+    source: booking.source,
+    createdAt: booking.createdAt,
+    notes: booking.notes ?? "",
   };
 };
 
@@ -66,52 +66,45 @@ export const getPaymentStatus = (paid, total) => {
 };
 
 // ===========================================================================
-// Room nights: the double-booking guard (see the room_nights table in config/schema.js)
+// The double-booking guard
 // ===========================================================================
 
 /**
- * Try to reserve every night of a stay in one room.
- * Returns true if we got ALL nights, false if any night was already taken.
+ * Room numbers that are taken on at least one night between checkIn and checkOut.
+ *
+ * Two stays overlap when each one starts before the other one ends:
+ *   Dec 1 → Dec 3  and  Dec 2 → Dec 5   overlap (the night of Dec 2)
+ *   Dec 1 → Dec 3  and  Dec 3 → Dec 5   do NOT overlap (one leaves, the other arrives)
+ *
+ * `exceptBookingId` (optional): ignore this booking, used when a booking is checked against itself.
  */
-export const claimNights = async (bookingId, roomNumber, checkIn, checkOut) => {
-  const nights = listNights(checkIn, checkOut);
+export const getBusyRooms = (data, checkIn, checkOut, exceptBookingId) => {
+  const busy = new Set();
 
-  try {
-    // ONE statement inserts all the nights. json_each() turns the list of nights into rows.
-    // If any night is already taken the database refuses the whole statement, so we
-    // either get every night or none of them.
-    await query(
-      `INSERT INTO room_nights (room_number, night, booking_id)
-       SELECT $1, value, $2 FROM json_each($3)`,
-      [roomNumber, bookingId, nights],
-    );
-    return true;
-  } catch (error) {
-    // Unique violation → some night is already booked by someone else
-    if (error.code !== UNIQUE_VIOLATION) throw error;
-    return false;
+  for (const booking of data.bookings) {
+    if (booking.id === exceptBookingId) continue;
+    if (!ROOM_HOLDING_STATUSES.includes(booking.status)) continue; // cancelled bookings hold no room
+
+    const overlaps = booking.checkIn < checkOut && booking.checkOut > checkIn;
+    if (overlaps) busy.add(booking.roomNumber);
   }
-};
 
-/** Free the nights of a booking (all of them, or only for one room). */
-export const releaseNights = async (bookingId, roomNumber) => {
-  if (roomNumber) {
-    await query(`DELETE FROM room_nights WHERE booking_id = $1 AND room_number = $2`, [bookingId, roomNumber]);
-  } else {
-    await query(`DELETE FROM room_nights WHERE booking_id = $1`, [bookingId]);
-  }
-};
-
-/** Room numbers that are taken on at least one night between checkIn and checkOut. */
-export const getBusyRooms = async (checkIn, checkOut) => {
-  const nights = listNights(checkIn, checkOut);
-  const rows = await query(`SELECT DISTINCT room_number FROM room_nights WHERE night IN (SELECT value FROM json_each($1))`, [nights]);
-  return new Set(rows.map((row) => row.room_number));
+  return busy;
 };
 
 // ===========================================================================
 // Create a booking
 // ===========================================================================
+
+/** A random booking code like "NCR-7KQ2M" (no 0/O or 1/I, so it's easy to read). */
+const makeBookingCode = () => {
+  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "NCR-";
+  for (let i = 0; i < 5; i++) {
+    code += letters[randomInt(letters.length)];
+  }
+  return code;
+};
 
 /**
  * Create a booking.
@@ -176,8 +169,10 @@ export const createBooking = async (input, isStaff) => {
     paid = price.deposit; // online advance (simulated in this demo)
   }
 
-  // ---- 7. Find a free room and reserve its nights ----
-  const bookingId = randomUUID(); // made now, so the room nights can point to it
+  // ---- 7. Find a free room ----
+  // From here until the booking is added to the list there is NO `await`.
+  // So no other request can take the room in between (see config/db.js).
+  const data = await connectDB();
 
   // Rooms to try, in order. If staff picked a room, try that one first.
   let roomsToTry = roomType.roomNumbers;
@@ -186,25 +181,14 @@ export const createBooking = async (input, isStaff) => {
     roomsToTry = [input.roomNumber, ...others];
   }
 
-  const busyRooms = await getBusyRooms(checkIn, checkOut);
-  let roomNumber = null;
-
-  for (const candidate of roomsToTry) {
-    if (busyRooms.has(candidate)) continue; // skip rooms we already know are taken
-
-    // claimNights can still fail if someone booked this room a moment ago
-    const gotIt = await claimNights(bookingId, candidate, checkIn, checkOut);
-    if (gotIt) {
-      roomNumber = candidate;
-      break;
-    }
-  }
+  const busyRooms = getBusyRooms(data, checkIn, checkOut);
+  const roomNumber = roomsToTry.find((candidate) => !busyRooms.has(candidate));
 
   if (!roomNumber) {
     throw new ApiError(409, `Sorry — no ${roomType.name} is free for those dates any more. Please choose another room or dates.`);
   }
 
-  // ---- 8. Save the booking ----
+  // ---- 8. Add the booking ----
   const payments = [];
   if (paid > 0) {
     payments.push({ amount: paid, method: payMethod, note: isStaff ? "Taken at desk" : "Online advance (demo)", at: new Date().toISOString() });
@@ -214,9 +198,15 @@ export const createBooking = async (input, isStaff) => {
   // With a real payment gateway, set "Confirmed" when the gateway says the payment succeeded.
   const status = isStaff || payMethod !== "resort" ? "Confirmed" : "Pending";
 
-  const bookingData = {
-    id: bookingId,
-    roomTypeSlug: roomType.id,
+  // A random code that no other booking has yet
+  let code = makeBookingCode();
+  while (data.bookings.some((b) => b.id === code)) {
+    code = makeBookingCode();
+  }
+
+  const booking = {
+    id: code,
+    roomTypeId: roomType.id,
     roomNumber,
     checkIn,
     checkOut,
@@ -229,71 +219,12 @@ export const createBooking = async (input, isStaff) => {
     status,
     paymentStatus: getPaymentStatus(paid, price.total),
     source: isStaff ? "walk-in" : "website",
+    notes: "",
+    createdAt: new Date().toISOString(),
   };
 
-  try {
-    return await saveWithUniqueCode(bookingData);
-  } catch (error) {
-    // Saving failed: give the room nights back so the room is free again
-    await releaseNights(bookingId);
-    throw error;
-  }
-};
+  data.bookings.push(booking);
+  await saveDB();
 
-/** A random booking code like "NCR-7KQ2M" (no 0/O or 1/I, so it's easy to read). */
-const makeBookingCode = () => {
-  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let code = "NCR-";
-  for (let i = 0; i < 5; i++) {
-    code += letters[randomInt(letters.length)];
-  }
-  return code;
-};
-
-/**
- * Save a new booking with a random code.
- * If the code already exists (very unlikely), try again with a new code, up to 6 times.
- */
-const saveWithUniqueCode = async (bookingData) => {
-  const MAX_TRIES = 6;
-
-  const b = bookingData;
-
-  for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
-    try {
-      const row = await queryOne(
-        `INSERT INTO bookings
-           (id, code, room_type_slug, room_number, check_in, check_out, guests,
-            guest_name, guest_phone, guest_email, guest_requests,
-            total, paid, pay_method, payments, status, payment_status, source)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-         RETURNING *`,
-        [
-          b.id,
-          makeBookingCode(),
-          b.roomTypeSlug,
-          b.roomNumber,
-          b.checkIn,
-          b.checkOut,
-          b.guests,
-          b.guest.name,
-          b.guest.phone,
-          b.guest.email,
-          b.guest.requests,
-          b.total,
-          b.paid,
-          b.payMethod,
-          b.payments,
-          b.status,
-          b.paymentStatus,
-          b.source,
-        ],
-      );
-      return toBooking(row);
-    } catch (error) {
-      const isDuplicate = error.code === UNIQUE_VIOLATION;
-      if (isDuplicate && attempt < MAX_TRIES) continue; // try another code
-      throw error;
-    }
-  }
+  return toBooking(booking);
 };

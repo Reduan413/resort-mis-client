@@ -1,130 +1,130 @@
 // ---------------------------------------------------------------------------
-// The database: SQLite, through Node's built-in `node:sqlite` module.
+// The "database": ONE JSON file (data/db.json). No database server, no SQL.
 //
-// There is no database server and no extra npm package. The whole database is
-// ONE file on disk (see config.databaseFile in config/env.js).
+// The file looks like this:
+//   {
+//     "settings":    { "site": {...}, "pricing": {...} },
+//     "rooms":       [ { "id": "deluxe", "name": "...", "roomNumbers": ["201", "202"], ... } ],
+//     "experiences": [ { "id": "...", "title": "...", ... } ],
+//     "faqs":        [ { "id": "...", "q": "...", "a": "..." } ],
+//     "users":       [ { "id": "...", "name": "...", "email": "...", "passwordHash": "..." } ],
+//     "bookings":    [ { "id": "NCR-7KQ2M", "roomNumber": "201", "checkIn": "2026-12-01", ... } ]
+//   }
+// Lists are kept in the order they are shown (new items are added at the end).
 //
-// Every API route calls `await connectDB()` before it uses the database.
-// The real work is only done the FIRST time:
-//   1. check the settings
-//   2. open the database file (it is created if it doesn't exist)
-//   3. create the tables if they don't exist yet (config/schema.js)
-//   4. add the starter content if the database is empty (data/seed.js)
+// How the rest of the code uses it:
+//   const data = await connectDB();     // the whole file as a normal JavaScript object
+//   data.faqs.push({ ... });            // change it like any object / array
+//   await saveDB();                     // write the file
 //
-// How the rest of the code talks to the database:
-//   const rows = await query("SELECT * FROM faqs WHERE id = $1", [id]);   → a list of rows
-//   const row  = await queryOne("SELECT ...", [...]);                     → the first row, or null
-// $1, $2, ... are placeholders. The values are sent separately, so text typed by
-// a visitor can never change the SQL itself (no "SQL injection").
+// The data is kept in memory, so reading is instant. The file is only read again
+// when it changed on disk (for example: you edited it by hand).
 //
-// Lists and objects are saved as JSON text (SQLite has no list type):
-//   - when SAVING, a list/object in the values is turned into JSON text
-//   - when READING, the columns named in JSON_COLUMNS are turned back
-// In SQL, json_each($1) turns such a JSON list into rows, so
-//   WHERE status IN (SELECT value FROM json_each($1))      means "status is in the list $1"
+// IMPORTANT: between reading something and changing it, don't `await` anything.
+// Plain JavaScript runs one piece at a time, so "check that the room is free, then
+// add the booking" can't be interrupted by another request, as long as there is no
+// `await` in between.
 // ---------------------------------------------------------------------------
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { seedDatabase } from "../data/seed.js";
+import { DEFAULT_CONTENT } from "../data/defaultContent.js";
 import { checkEnv, config } from "./env.js";
-import { CREATE_TABLES } from "./schema.js";
 
-// What our code sees in `error.code` when a UNIQUE value / PRIMARY KEY already exists
-export const UNIQUE_VIOLATION = "UNIQUE";
-// ...and when a CHECK or NOT NULL rule refuses a value
-export const INVALID_VALUE = "INVALID_VALUE";
+// Keep the data on `globalThis`. In development Next.js reloads our files after
+// every save; a normal variable would be reset and we would read the file again each time.
+const saved = (globalThis.resortJsonStore ??= { data: undefined, fileTime: 0 });
 
-// SQLite's own numbers for those errors (error.errcode)
-const SQLITE_UNIQUE_ERRORS = [2067, 1555]; // unique index, primary key
-const SQLITE_VALUE_ERRORS = [275, 1299]; // CHECK, NOT NULL
+const LISTS = ["rooms", "experiences", "faqs", "users", "bookings"];
 
-// Columns that hold JSON text
-const JSON_COLUMNS = ["site", "pricing", "amenities", "room_numbers", "payments"];
-
-// Keep the open database on `globalThis`. In development Next.js reloads our files after
-// every save; a normal variable would be reset and we would open the file again each time.
-const saved = (globalThis.resortDatabase ??= { db: undefined, ready: undefined });
-
-/** A value from our code → a value SQLite can store. */
-const toSqlValue = (value) => {
-  if (value === undefined || value === null) return null;
-  if (typeof value === "boolean") return value ? 1 : 0;
-  if (typeof value === "object") return JSON.stringify(value); // lists and objects → JSON text
-  return value;
+/** The content of a brand-new database: the starter content, no users, no bookings. */
+const makeStarterData = () => {
+  return {
+    settings: { site: DEFAULT_CONTENT.site, pricing: DEFAULT_CONTENT.pricing },
+    rooms: DEFAULT_CONTENT.rooms,
+    experiences: DEFAULT_CONTENT.experiences.map((x) => ({ id: randomUUID(), ...x })),
+    faqs: DEFAULT_CONTENT.faqs.map((f) => ({ id: randomUUID(), ...f })),
+    users: [],
+    bookings: [],
+  };
 };
 
-/** A row from SQLite → a normal object, with the JSON columns turned back into lists/objects. */
-const fromSqlRow = (row) => {
-  const result = { ...row };
-  for (const column of JSON_COLUMNS) {
-    if (typeof result[column] === "string") result[column] = JSON.parse(result[column]);
-  }
-  return result;
-};
-
-/** Run one SQL statement on an open database. `params` is a list: [value for $1, value for $2, ...] */
-const run = (db, text, params = []) => {
-  // SQLite wants the values by name: { $1: ..., $2: ... }
-  const values = {};
-  params.forEach((value, index) => {
-    values[`$${index + 1}`] = toSqlValue(value);
-  });
-
+/** When was the file last changed? (0 = there is no file yet) */
+const getFileTime = () => {
   try {
-    const statement = db.prepare(text);
-    const rows = params.length > 0 ? statement.all(values) : statement.all();
-    return rows.map(fromSqlRow);
-  } catch (error) {
-    if (SQLITE_UNIQUE_ERRORS.includes(error.errcode)) error.code = UNIQUE_VIOLATION;
-    if (SQLITE_VALUE_ERRORS.includes(error.errcode)) error.code = INVALID_VALUE;
-    throw error;
+    return fs.statSync(config.databaseFile).mtimeMs;
+  } catch {
+    return 0;
   }
 };
 
-/** Open the database file, create the tables and add the starter content. */
-const openDatabase = () => {
+/** Write the data to the file. */
+const writeFile = (data) => {
+  const text = JSON.stringify(data, null, 2); // "2" = nicely indented, easy to read
+
+  // Write to a temporary file first and then rename it over the real one.
+  // That way a crash in the middle of writing can never leave a half-written db.json.
+  const temporaryFile = `${config.databaseFile}.${process.pid}.tmp`;
+  fs.writeFileSync(temporaryFile, text);
+  try {
+    fs.renameSync(temporaryFile, config.databaseFile);
+  } catch {
+    // Renaming can fail on Windows while another program has the file open: write directly instead
+    fs.writeFileSync(config.databaseFile, text);
+    fs.rmSync(temporaryFile, { force: true });
+  }
+
+  saved.fileTime = getFileTime();
+};
+
+/** Read the file (or create it with the starter content when it doesn't exist yet). */
+const readFile = () => {
   checkEnv();
-
   fs.mkdirSync(path.dirname(config.databaseFile), { recursive: true });
-  const db = new DatabaseSync(config.databaseFile);
 
-  db.exec("PRAGMA busy_timeout = 8000"); // if the file is busy, wait up to 8 seconds instead of failing
-  db.exec("PRAGMA journal_mode = WAL"); // readers and a writer don't block each other
-
-  // Do the setup as ONE unit: either everything is created, or nothing.
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    for (const statement of CREATE_TABLES) {
-      db.exec(statement);
-    }
-    seedDatabase((text, params) => run(db, text, params));
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    db.close();
-    throw error;
+  if (!fs.existsSync(config.databaseFile)) {
+    console.log(`🌱 No data file yet: creating ${config.databaseFile} with the starter content...`);
+    const starter = structuredClone(makeStarterData());
+    writeFile(starter);
+    return starter;
   }
 
-  console.log(`✅ SQLite database ready (${config.databaseFile})`);
-  return db;
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(config.databaseFile, "utf8"));
+  } catch (error) {
+    throw new Error(`The data file ${config.databaseFile} is not valid JSON: ${error.message}`);
+  }
+
+  // Make sure every part exists, so the rest of the code never has to check
+  data.settings ??= {};
+  for (const list of LISTS) {
+    if (!Array.isArray(data[list])) data[list] = [];
+  }
+
+  saved.fileTime = getFileTime();
+  return data;
 };
 
-// `async` so routes can keep writing `await connectDB()`.
+/** Get the data. `async` so routes can write `await connectDB()`. */
 export const connectDB = async () => {
-  saved.db ??= openDatabase();
-  return saved.db;
+  const changedOnDisk = getFileTime() !== saved.fileTime;
+  if (!saved.data || changedOnDisk) {
+    saved.data = readFile();
+  }
+  return saved.data;
 };
 
-/** Run one SQL statement and get the rows back (a list of objects, one per row). */
-export const query = async (text, params = []) => {
-  const db = await connectDB();
-  return run(db, text, params);
-};
-
-/** Like query(), but returns only the first row (or null when there is none). */
-export const queryOne = async (text, params = []) => {
-  const rows = await query(text, params);
-  return rows[0] ?? null;
+/** Write the data to the file. Call it after every change. */
+export const saveDB = async () => {
+  if (!saved.data) return;
+  try {
+    writeFile(saved.data);
+  } catch (error) {
+    // Writing failed: forget what is in memory, so the next request reads the file again
+    // and we never show changes that were not really saved.
+    saved.data = undefined;
+    throw error;
+  }
 };

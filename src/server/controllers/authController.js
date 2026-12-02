@@ -6,7 +6,7 @@
 // src/app/api/auth/ put the token in the login cookie.
 // ---------------------------------------------------------------------------
 
-import { queryOne } from "../config/db.js";
+import { connectDB } from "../config/db.js";
 import { cleanPassword, cleanProfile, createUser, toUser } from "../services/userService.js";
 import { ApiError } from "../utils/ApiError.js";
 import { checkRegistrationCode, hashPassword, issueToken, verifyPassword } from "../utils/auth.js";
@@ -41,7 +41,7 @@ const failAttempt = async (ip, message) => {
 
 /** The answer for a successful login: a new token + who signed in. */
 const loginResult = (user) => {
-  const { token, expiresAt } = issueToken(String(user.id));
+  const { token, expiresAt } = issueToken(user.id);
   return { token, expiresAt, user: toUser(user) };
 };
 
@@ -80,8 +80,9 @@ export const login = async (body, ip) => {
   const email = str(body.email, 120).toLowerCase();
   const password = String(body.password ?? "").slice(0, 200);
 
-  const user = email ? await queryOne(`SELECT * FROM users WHERE email = $1`, [email]) : null;
-  const passwordOk = await verifyPassword(password, user ? user.password_hash : await dummyHash);
+  const data = await connectDB();
+  const user = data.users.find((u) => u.email === email);
+  const passwordOk = await verifyPassword(password, user ? user.passwordHash : await dummyHash);
 
   if (!user || !passwordOk) {
     // Same message for "no such email" and "wrong password", so nobody can test which emails exist

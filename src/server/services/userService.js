@@ -4,16 +4,16 @@
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
-import { UNIQUE_VIOLATION, queryOne } from "../config/db.js";
+import { connectDB, saveDB } from "../config/db.js";
 import { ApiError } from "../utils/ApiError.js";
 import { hashPassword } from "../utils/auth.js";
 import { str } from "../utils/validate.js";
 
-const EMAIL_TAKEN = "An account with this email already exists.";
+export const EMAIL_TAKEN = "An account with this email already exists.";
 
 /** What we tell the browser about a user (never the password hash). */
-export const toUser = (row) => {
-  return { id: String(row.id), name: row.name, email: row.email, createdAt: row.created_at };
+export const toUser = (user) => {
+  return { id: user.id, name: user.name, email: user.email, createdAt: user.createdAt };
 };
 
 /** Check and clean a name + email, or a 400 error. */
@@ -35,26 +35,18 @@ export const cleanPassword = (value) => {
   return password;
 };
 
-/** Turn the database's "unique value already used" error into a friendly 409. */
-export const emailTakenError = (err) => {
-  return err.code === UNIQUE_VIOLATION ? new ApiError(409, EMAIL_TAKEN) : err;
-};
-
 /** Save a new user with a hashed password. The fields must already be cleaned. */
 export const createUser = async ({ name, email, password }) => {
-  // One account per email
-  const existing = await queryOne(`SELECT id FROM users WHERE email = $1`, [email]);
-  if (existing) throw new ApiError(409, EMAIL_TAKEN);
+  // Hash first (it is slow on purpose), so there is no `await` between the check and the save below
+  const passwordHash = await hashPassword(password);
+  const data = await connectDB();
 
-  try {
-    return await queryOne(`INSERT INTO users (id, name, email, password_hash) VALUES ($1, $2, $3, $4) RETURNING *`, [
-      randomUUID(),
-      name,
-      email,
-      await hashPassword(password),
-    ]);
-  } catch (err) {
-    // Two requests with the same email at the same moment: the UNIQUE rule refuses the second
-    throw emailTakenError(err);
-  }
+  // One account per email
+  if (data.users.some((u) => u.email === email)) throw new ApiError(409, EMAIL_TAKEN);
+
+  const user = { id: randomUUID(), name, email, passwordHash, createdAt: new Date().toISOString() };
+  data.users.push(user);
+  await saveDB();
+
+  return user;
 };
